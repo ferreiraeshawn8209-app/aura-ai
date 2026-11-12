@@ -1,0 +1,8 @@
+diff --git a/app/src/main/java/com/aura/ai/CandidateGuardSmoke.kt b/app/src/main/java/com/aura/ai/CandidateGuardSmoke.kt
+new file mode 100644
+index 0000000..24f0fad
+--- /dev/null
++++ b/app/src/main/java/com/aura/ai/CandidateGuardSmoke.kt
+@@ -0,0 +1 @@
++package com.aura.ai`ninternal object CandidateGuardSmoke { fun valid() = true }
+\ No newline at end of file

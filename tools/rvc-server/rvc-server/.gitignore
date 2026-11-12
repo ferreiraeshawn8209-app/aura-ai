@@ -1,0 +1,7 @@
+.venv*/
+__pycache__/
+models/*.pth
+models/*.index
+rvc-server.log
+rvc-server-error.log
+.rvc-server-process.json

@@ -1,0 +1,83 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "target": "ES6",
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts",
+    ".next-aura-preview/types/**/*.ts",
+    ".next-aura-preview/dev/types/**/*.ts",
+    ".next-aura-production-preview/types/**/*.ts",
+    ".next-aura-production-preview/dev/types/**/*.ts",
+    ".next-aura-web-preview/types/**/*.ts",
+    ".next-aura-web-preview/dev/types/**/*.ts",
+    ".next-aura-web-cloud-check/types/**/*.ts",
+    ".next-aura-web-cloud-check/dev/types/**/*.ts",
+    ".next-aura-qr-dj-check/types/**/*.ts",
+    ".next-aura-qr-dj-check/dev/types/**/*.ts",
+    ".next-aura-qr-dj-final/types/**/*.ts",
+    ".next-aura-qr-dj-final/dev/types/**/*.ts",
+    ".next-aura-handsfree-check/types/**/*.ts",
+    ".next-aura-handsfree-check/dev/types/**/*.ts",
+    ".next-aura-chat-history-webpack/types/**/*.ts",
+    ".next-aura-chat-history-webpack/dev/types/**/*.ts",
+    ".next-aura-open-website-webpack/types/**/*.ts",
+    ".next-aura-open-website-webpack/dev/types/**/*.ts",
+    ".next-aura-desktop-reader/types/**/*.ts",
+    ".next-aura-desktop-reader/dev/types/**/*.ts",
+    ".next-aura-user-files-20261029/types/**/*.ts",
+    ".next-aura-user-files-20261029/dev/types/**/*.ts",
+    ".next-aura-memory-20261029/types/**/*.ts",
+    ".next-aura-memory-20261029/dev/types/**/*.ts",
+    ".next-aura-handsfree-alt-20261029/types/**/*.ts",
+    ".next-aura-handsfree-alt-20261029/dev/types/**/*.ts",
+    ".next-aura-echo-preview/types/**/*.ts",
+    ".next-aura-echo-preview/dev/types/**/*.ts",
+    ".next-aura-option3-build/types/**/*.ts",
+    ".next-aura-option3-build/dev/types/**/*.ts",
+    ".next-aura-option3-dev/types/**/*.ts",
+    ".next-aura-option3-dev/dev/types/**/*.ts",
+    ".next-aura-goal-webpack/types/**/*.ts",
+    ".next-aura-goal-webpack/dev/types/**/*.ts",
+    ".next-aura-provider-key-vault/types/**/*.ts",
+    ".next-aura-provider-key-vault/dev/types/**/*.ts",
+    ".next-aura-key-precedence/types/**/*.ts",
+    ".next-aura-key-precedence/dev/types/**/*.ts",
+    ".next-aura-key-precedence-regression/types/**/*.ts",
+    ".next-aura-key-precedence-regression/dev/types/**/*.ts",
+  ],
+  "exclude": [
+    "node_modules",
+    "android",
+    "Aura-Voice-Subsystem-review"
+  ]
+}

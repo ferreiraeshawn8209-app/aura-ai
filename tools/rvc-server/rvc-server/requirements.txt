@@ -1,0 +1,5 @@
+rvc-python==0.1.5
+fastapi
+uvicorn
+soundfile
+python-multipart

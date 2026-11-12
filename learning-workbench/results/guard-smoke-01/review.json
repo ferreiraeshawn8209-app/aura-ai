@@ -1,0 +1,8 @@
+{
+  "candidateId": "guard-smoke-01",
+  "baselineCommit": "176851876de5c5a73d82bcd00a4912d89bebbb81",
+  "createdAt": "2026-10-11T13:02:46.0601532+02:00",
+  "patchSha256": "0AA5EF21800DC7CBBF3F9C969AAF6EA03593832F0A6D656697108ECB585616D1",
+  "changedFiles": "app/src/main/java/com/aura/ai/CandidateGuardSmoke.kt",
+  "reviewed": false
+}

@@ -1,0 +1,91 @@
+workflows:
+  android-build:
+    name: Android Build
+    instance_type: mac_mini_m1
+    max_build_duration: 120
+    environment:
+      android_sdk: 36
+      android_signing:
+        - aura-t1000-release
+      groups:
+        - google_play # <-- (Includes GCLOUD_SERVICE_ACCOUNT_CREDENTIALS)
+    triggering:
+      events:
+        - push
+      branch:
+        include_patterns:
+          - main
+          - develop
+      tag:
+        include_patterns:
+          - v*
+    scripts:
+      - name: Setup Android SDK
+        script: |
+          sdkmanager --version
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+          echo "Android SDK is available"
+      - name: Run Lint
+        script: |
+          bash ./gradlew :app:lint --stacktrace
+      - name: Build Debug APK
+        script: |
+          bash ./gradlew :app:assembleDebug --stacktrace
+      - name: Run Unit Tests
+        script: |
+          bash ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Build Release App Bundle
+        script: |
+          PACKAGE_NAME="com.aura.ai"
+          LATEST_PLAY_BUILD="$(google-play get-latest-build-number --package-name "$PACKAGE_NAME" 2>/dev/null || true)"
+          if [[ "$LATEST_PLAY_BUILD" =~ ^[0-9]+$ ]]; then
+            NEXT_BUILD_NUMBER=$((LATEST_PLAY_BUILD + 1))
+          else
+            NEXT_BUILD_NUMBER="${BUILD_NUMBER:-1}"
+          fi
+          bash ./gradlew :app:bundleRelease \
+            -PversionCode="$NEXT_BUILD_NUMBER" \
+            -PversionName="1.0.$NEXT_BUILD_NUMBER" \
+            --stacktrace
+    artifacts:
+      - android/app/build/outputs/**/*.apk
+      - android/app/build/outputs/**/*.aab
+      - android/app/build/reports/**
+    publishing:
+      google_play:
+        credentials: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
+        track: internal
+        submit_as_draft: true
+
+  web-build:
+    name: Web Build (Next.js)
+    instance_type: mac_mini_m1
+    max_build_duration: 60
+    triggering:
+      events:
+        - push
+      branch:
+        include_patterns:
+          - main
+          - develop
+    scripts:
+      - name: Setup Node.js
+        script: |
+          node --version
+          npm --version
+          corepack enable
+          pnpm --version
+      - name: Install Dependencies
+        script: |
+          pnpm install --frozen-lockfile
+      - name: Type Check
+        script: |
+          pnpm typecheck
+      - name: Build Next.js
+        script: |
+          pnpm build
+    artifacts:
+      - .next/**
+    publishing:
+      vercel:
+        enabled: true

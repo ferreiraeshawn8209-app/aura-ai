@@ -1,0 +1,75 @@
+# v0 sandbox internal files
+__v0_runtime_loader.js
+__v0_devtools.tsx
+__v0_jsx-dev-runtime.ts
+.snowflake/
+.v0-trash/
+.vercel/
+
+# Local Android debug signing key (never commit signing material)
+/.android-aura-userhome/debug.keystore
+/.android-aura-userhome/debug.keystore.lock
+
+# Environment variables
+.env*.local
+
+# Common ignores
+node_modules
+.next/
+.next-aura-preview/
+.next-aura-production-preview/
+.next-aura-web-preview/
+.next-aura-web-cloud-check/
+/android/app/build/
+.DS_Store
+
+# Local-only project state and generated tooling
+/local.properties
+/.gradle/
+/.next*/
+/.pnpm-store/
+/build/
+/tsconfig.tsbuildinfo
+**/__pycache__/
+**/.venv/
+**/.venv*/
+**/venv/
+
+# Preserve personal/device backups outside Git history
+/backups/
+/device-backups/
+/aura-ai-integration/
+/Aura-Voice-Subsystem-review/
+
+# Machine-local caches and generated builds
+/.android-aura-sdk-home/
+/.aura-gradle-cache/
+/.aura-tmp/
+/.gradle-*/
+/.kotlin/
+/.idea/
+/.tmp*/
+/.voice-build-output/
+/tmp*/
+/aura-db-diagnostic-*/
+**/.gradle/
+**/.kotlin/
+**/.idea/
+**/.next*/
+**/node_modules/
+**/build/
+**/dist/
+**/__pycache__/
+**/.venv*/
+**/venv/
+
+# Local credentials and runtime-only artifacts
+**/.env
+**/.env.*
+!**/.env.example
+**/*.keystore
+**/*.jks
+**/*.log
+/*.apk
+/.aura-*.png
+/aura-*.png

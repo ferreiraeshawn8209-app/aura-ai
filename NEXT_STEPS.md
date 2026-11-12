@@ -356,3 +356,4 @@ The original Aura and T1000 package identities were previously reversed in this 
 3. The Builder output now has a 3,072-token and 60,000-character cap. Focused tests passed 3/3 and debug APK assembly passed.
 4. Do not replace the owner's long Talk Producer prompt. Its earlier attempt timed out after 381 seconds. Wait for owner to open Builder and choose whether to retry it; verify a new HTML file and preview if generated.
 5. No generation/preview/export test after the new cap, no cloud call, and no voice check have been completed yet.
+6. Code, tests and handover are on local branch `codex/aura-original`, commit `30b39d5`; no remote is configured, so do not push.

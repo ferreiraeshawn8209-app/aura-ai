@@ -718,4 +718,5 @@ The original Aura and T1000 package identities were previously reversed in this 
 - Focused Builder tests passed 3/3; `:app:assembleDebug` passed (clean run 19m49s, with existing deprecation warnings).
 - Built and installed original Aura package `com.aura.ai.debug` version `1.0.0`, APK SHA-256 `2C1EB3B15E6752DA95F1DD875AA68430AA7FEF1100B8DE70C12F54C672C97BFC`, signer matches existing app. Installation used `adb install -r` after private app-data backup; no uninstall/reset. Room database/WAL/SHM and three saved HTML files remain present.
 - Private-data backup: `aura-ai-integration/device-backups/com.aura.ai.debug-pre-builder-budget-20261112.tar`, 14,175,232 bytes, SHA-256 `65ADA2145770E6B02E9F437B919A963C4FA9417DFE598FB9F4115757E849D86C`.
-- Pending: the phone was in Chrome after install and the owner said they would check Aura Builder. The new cap has not yet been exercised by an on-device generation, preview, or export. Voice was not tested. No remote exists; record local branch/commit and do not push.
+- Git: local branch `codex/aura-original`, code/test/handover commit `30b39d5`; no remote/push.
+- Pending: the phone was in Chrome after install and the owner said they would check Aura Builder. The new cap has not yet been exercised by an on-device generation, preview, or export. Voice was not tested.

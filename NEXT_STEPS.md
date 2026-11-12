@@ -316,11 +316,11 @@ The stale-callback guard and its unit/build evidence are published on `integrati
 
 ## App Builder local-model device check — 2026-11-12
 
-1. Unlock the Honor and open the existing Aura App Builder.
-2. Read its connection card: verify local mode, the saved Ollama endpoint and selected model. Current expected phone-to-PC endpoint is `http://192.168.8.18:11434`; do not edit saved settings without authorization.
-3. Submit a harmless sample app request and confirm Builder status remains local, the generated HTML preview appears, the result is stored under Aura's `files/built_apps`, and export works.
-4. If connection/model readiness fails, record the exact diagnostic first. Do not change firewall rules, expose Ollama, download models, or use paid cloud fallback.
-5. Current verified scope is PC-side Ollama inference plus Android unit tests. Actual Android Builder generation/preview remains unverified. Windows/web sidebar Builder is not implemented.
+1. When the owner returns to Aura Builder, inspect the existing long Talk Producer generation state first; do not change its prompt.
+2. The Builder has displayed local Ollama connected with `qwen3:4b-q4_K_M`. Confirm whether the current request completes or errors before starting another.
+3. After preserving the existing prompt, run a short harmless sample if the owner is ready. Verify preview, a new `files/built_apps` file and export.
+4. Do not change saved settings, firewall rules, expose Ollama, download models or use paid cloud inference while local is selected.
+5. Full Android Builder generation remains unverified; PC direct inference and Android unit tests passed. Windows/web sidebar Builder is not implemented.
 
 ## Latest Android voice check — 2026-11-06
 

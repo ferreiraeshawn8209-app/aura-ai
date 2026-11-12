@@ -58,10 +58,30 @@ fun AppBuilderScreen(viewModel: AppBuilderViewModel = hiltViewModel()) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Describe a web app", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "T1000 creates a standalone HTML app, previews it without network access, and lets you export the file. This first builder makes web apps, not installable Android APKs.",
+                            "Aura creates a standalone HTML app, previews it without network access, and lets you export the file. This builder makes web apps, not installable Android APKs.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text("AI connection", style = MaterialTheme.typography.titleSmall)
+                        val backend = state.backendStatus
+                        Text(
+                            when {
+                                state.checkingBackend -> "Checking the selected model…"
+                                backend == null -> "Backend status unavailable"
+                                backend.ready -> "${backend.provider} connected · ${if (backend.isLocal) "local" else "cloud"} inference"
+                                else -> "${backend.provider} disconnected or not ready"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (backend?.ready == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        )
+                        backend?.let {
+                            Text("Model: ${it.model}", style = MaterialTheme.typography.bodySmall)
+                            it.endpoint?.let { endpoint -> Text("Endpoint: $endpoint", style = MaterialTheme.typography.bodySmall) }
+                            Text(it.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        OutlinedButton(onClick = viewModel::refreshBackendStatus, enabled = !state.checkingBackend) {
+                            Text("Refresh connection")
+                        }
                         OutlinedTextField(
                             value = state.prompt,
                             onValueChange = viewModel::setPrompt,

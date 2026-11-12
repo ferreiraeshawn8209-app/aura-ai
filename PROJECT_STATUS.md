@@ -701,3 +701,12 @@ The original Aura and T1000 package identities were previously reversed in this 
 - No app data, APK, source, or settings changed. Voice and build checks not run.
 - Keep the phone app selection on original Aura. Do not use the separate T1000 integration checkout/package.
 - Git remains unscoped to this project: no `.git` under the workspace; parent resolution points to `C:/Users/shawn`. No staging or commit performed.
+
+## App Builder Ollama local-only repair — 2026-11-12
+
+- After explicit owner authorization, updated the existing Android Aura Builder in place. Local Ollama builds disable provider fallback; the screen checks installed model availability and shows provider, local/cloud mode, endpoint, model and diagnostic detail. Explicit cloud selection remains available. No saved settings, credentials, models, databases or generated user apps were changed.
+- PC diagnostics: Ollama `0.40.13`; `qwen3:1.7b` and `qwen3:4b-q4_K_M` installed/running; tags endpoint worked on loopback and LAN. Direct local Qwen 4B request returned `LOCAL_AURA_BUILDER_OK` (HTTP 200). This is not an Android Builder generation test.
+- Focused tests: 2/2 passed after correcting test setup. Full Android unit suite: 735/735, 169 suites, no failures/errors/skips. Debug APK built: `com.aura.ai.debug`, version `1.0.0`, SHA-256 `AD96184130B53C1241B16B4A38DE0BAEC4498243876DA4DE294BFA8C79951BE6`; signer SHA-256 `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b`.
+- Before install, backed up app data to `aura-ai-integration/device-backups/com.aura.ai.debug-pre-AppBuilder-install-20261112-053332.tar` (14,148,608 bytes; SHA-256 `4EB16096306343C02D1DBB12A56FD7AB0097F4402A561A039F8294729B8053F5`). Pulled the old installed APK and confirmed matching signer. `adb install -r` succeeded; no uninstall/reset. Existing Room database/WAL/SHM and three saved HTML apps remained present; package/version and MainActivity verified.
+- Pending: phone was locked at UI inspection; inspect Builder's saved endpoint/model and run actual local generation, preview and file checks after unlock. The historical 402 was not captured; source allowed cloud fallback, now disabled for local Builder requests. No cloud usage or voice test in this task.
+- Git branch `codex/aura-original`, baseline `520d8d8`, no remote/push. Task commit follows this docs update; unrelated nested worktree state untouched.

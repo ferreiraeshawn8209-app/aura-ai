@@ -314,6 +314,14 @@ The stale-callback guard and its unit/build evidence are published on `integrati
 2. Run a Windows production build and live PC voice/desktop-agent checks only from the correct version-controlled project checkout. `T1000-main` itself lacks `.git`; do not create a repository or use the parent user-profile repository.
 3. Continue Android source work in the separate `aura-ai-integration` branch. Phone acceptance remains pending Honor reconnection.
 
+## App Builder local-model device check — 2026-11-12
+
+1. Unlock the Honor and open the existing Aura App Builder.
+2. Read its connection card: verify local mode, the saved Ollama endpoint and selected model. Current expected phone-to-PC endpoint is `http://192.168.8.18:11434`; do not edit saved settings without authorization.
+3. Submit a harmless sample app request and confirm Builder status remains local, the generated HTML preview appears, the result is stored under Aura's `files/built_apps`, and export works.
+4. If connection/model readiness fails, record the exact diagnostic first. Do not change firewall rules, expose Ollama, download models, or use paid cloud fallback.
+5. Current verified scope is PC-side Ollama inference plus Android unit tests. Actual Android Builder generation/preview remains unverified. Windows/web sidebar Builder is not implemented.
+
 ## Latest Android voice check — 2026-11-06
 
 1. Android wake language fallback (`8756b1d`, publication `66d56a5`) is published; 74 app/voice tests pass and the debug APK is signed, but uninstalled.

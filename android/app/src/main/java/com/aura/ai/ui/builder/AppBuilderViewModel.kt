@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aura.ai.builder.AppBuilderRepository
+import com.aura.ai.builder.AppBuilderBackendStatus
 import com.aura.ai.builder.BuiltWebApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,8 @@ data class AppBuilderUiState(
     val busy: Boolean = false,
     val showingCode: Boolean = false,
     val message: String? = null,
+    val backendStatus: AppBuilderBackendStatus? = null,
+    val checkingBackend: Boolean = true,
 )
 
 @HiltViewModel
@@ -30,11 +33,26 @@ class AppBuilderViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             repository.latest()?.let { latest -> _state.update { it.copy(app = latest) } }
+            refreshBackendStatus()
         }
     }
 
     fun setPrompt(value: String) = _state.update { it.copy(prompt = value, message = null) }
     fun toggleCode() = _state.update { it.copy(showingCode = !it.showingCode) }
+
+    fun refreshBackendStatus() {
+        viewModelScope.launch {
+            _state.update { it.copy(checkingBackend = true) }
+            val status = runCatching { repository.backendStatus() }.getOrNull()
+            _state.update { current ->
+                current.copy(
+                    backendStatus = status,
+                    checkingBackend = false,
+                    message = if (status == null) "Could not read the selected AI backend settings." else current.message,
+                )
+            }
+        }
+    }
 
     fun generate() {
         val request = _state.value.prompt.trim()
@@ -43,7 +61,20 @@ class AppBuilderViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, message = "Building your app…") }
+            _state.update { it.copy(busy = true, checkingBackend = true, message = "Checking the selected AI model…") }
+            val backend = runCatching { repository.backendStatus() }.getOrNull()
+            _state.update { it.copy(backendStatus = backend, checkingBackend = false) }
+            if (backend == null || !backend.ready) {
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = backend?.let { status -> "${status.provider}: ${status.detail}" }
+                            ?: "Could not check the selected AI backend.",
+                    )
+                }
+                return@launch
+            }
+            _state.update { it.copy(message = "Building with ${backend.provider} (${backend.model})…") }
             repository.generate(request).fold(
                 onSuccess = { app -> _state.update { it.copy(app = app, busy = false, showingCode = false, message = "App built. Preview it below or export the HTML file.") } },
                 onFailure = { error -> _state.update { it.copy(busy = false, message = error.message ?: "App generation failed.") } },

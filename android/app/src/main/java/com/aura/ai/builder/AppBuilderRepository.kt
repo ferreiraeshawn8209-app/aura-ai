@@ -3,7 +3,11 @@ package com.aura.ai.builder
 import android.content.Context
 import android.net.Uri
 import com.aura.ai.data.remote.ProviderChatRouter
+import com.aura.ai.data.remote.ollama.OllamaRepository
+import com.aura.ai.data.remote.ollama.OllamaResult
+import com.aura.ai.data.settings.AiProvider
 import com.aura.ai.data.settings.SettingsRepository
+import com.aura.ai.data.settings.T1000Settings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -22,27 +26,84 @@ data class BuiltWebApp(
     val createdAt: Long,
 )
 
+data class AppBuilderBackendStatus(
+    val provider: String,
+    val model: String,
+    val endpoint: String?,
+    val ready: Boolean,
+    val detail: String,
+    val isLocal: Boolean,
+)
+
 @Singleton
 class AppBuilderRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val chatRouter: ProviderChatRouter,
     private val settings: SettingsRepository,
+    private val ollama: OllamaRepository,
 ) {
+    suspend fun backendStatus(): AppBuilderBackendStatus = withContext(Dispatchers.IO) {
+        val config = settings.settings.first()
+        when (config.aiProvider) {
+            AiProvider.OLLAMA -> {
+                val model = config.selectedModel?.trim().orEmpty().ifBlank { T1000Settings.DEFAULT_OLLAMA_MODEL }
+                when (val result = ollama.listModels(config.ollamaBaseUrl)) {
+                    is OllamaResult.Success -> {
+                        val installed = result.value.any { it.name.equals(model, ignoreCase = true) }
+                        AppBuilderBackendStatus(
+                            provider = "Local Ollama",
+                            model = model,
+                            endpoint = config.ollamaBaseUrl,
+                            ready = installed,
+                            detail = if (installed) "Connected to the local Ollama model." else "Ollama is reachable, but $model is not in its installed model list.",
+                            isLocal = true,
+                        )
+                    }
+                    is OllamaResult.Failure -> AppBuilderBackendStatus(
+                        provider = "Local Ollama",
+                        model = model,
+                        endpoint = config.ollamaBaseUrl,
+                        ready = false,
+                        detail = result.error.message,
+                        isLocal = true,
+                    )
+                }
+            }
+            AiProvider.OLLAMA_CLOUD -> AppBuilderBackendStatus(
+                provider = "Ollama Cloud",
+                model = config.ollamaCloudModel,
+                endpoint = "https://ollama.com/api/chat",
+                ready = settings.hasOllamaCloudApiKey(),
+                detail = if (settings.hasOllamaCloudApiKey()) "Cloud inference selected; provider usage charges may apply." else "Ollama Cloud is selected but no cloud key is configured.",
+                isLocal = false,
+            )
+            AiProvider.OPENAI_COMPATIBLE -> AppBuilderBackendStatus(
+                provider = "Configured cloud provider",
+                model = config.cloudModel.ifBlank { "No model selected" },
+                endpoint = config.cloudBaseUrl,
+                ready = settings.hasCloudApiKey() && config.cloudModel.isNotBlank(),
+                detail = if (settings.hasCloudApiKey() && config.cloudModel.isNotBlank()) "Cloud inference selected; provider usage charges may apply." else "Cloud provider needs a model and API key.",
+                isLocal = false,
+            )
+        }
+    }
+
     suspend fun generate(prompt: String): Result<BuiltWebApp> = withContext(Dispatchers.IO) {
         runCatching {
             require(prompt.isNotBlank()) { "Describe the app you want to build." }
             val config = settings.settings.first()
+            val buildConfig = AppBuilderProviderPolicy.forBuild(config)
             val systemPrompt = """
-                You are T1000's app builder. Create a polished, usable, mobile-first web app from the user's request.
+                You are Aura's app builder. Create a polished, usable, mobile-first web app from the user's request.
                 Return only one complete standalone HTML document, with inline CSS and JavaScript, and no Markdown fences.
                 Include a viewport meta tag, semantic accessible controls, and working client-side interactions.
                 Keep all data local in the page. Do not include network requests, external scripts, remote fonts, analytics,
                 credentials, or requests for personal or financial data. Use sensible sample content only when needed.
-                Avoid claiming the app saves or syncs data beyond this preview. The result runs inside T1000's isolated preview.
+                Avoid claiming the app saves or syncs data beyond this preview. The result runs inside Aura's isolated preview.
             """.trimIndent()
             val messages = listOf("system" to systemPrompt, "user" to prompt.trim())
             val output = chatRouter.complete(
-                config = config,
+                config = buildConfig,
                 messages = messages,
                 temperature = config.temperature / 100.0,
                 timeoutSeconds = config.requestTimeoutSeconds,
@@ -87,4 +148,10 @@ class AppBuilderRepository @Inject constructor(
         const val APPS_DIRECTORY = "built_apps"
         const val MAX_HTML_CHARS = 350_000
     }
+}
+
+/** Building with local Ollama must not silently spend credits by falling back to a hosted provider. */
+internal object AppBuilderProviderPolicy {
+    fun forBuild(config: T1000Settings): T1000Settings =
+        if (config.aiProvider == AiProvider.OLLAMA) config.copy(automaticProviderFallback = false) else config
 }

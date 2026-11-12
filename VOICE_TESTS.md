@@ -1,3 +1,7 @@
+## App Builder build note — 2026-11-12
+
+No wake phrase, speech recognition, two-way conversation, voice, barge-in, or hands-free test was run for the App Builder repair. The original Aura APK was installed in place after a fresh app-data backup, but the Honor was locked during Builder UI inspection. See `AI_HANDOVER.md` and `NEXT_STEPS.md` for the pending local-generation verification.
+
 ## 2026-11-05 — Provider-key regression checks (not a voice acceptance test)
 
 - Extracted the current-tab/server/legacy provider-key source priority into a tested pure helper. `node --test app/simple-arithmetic.test.mjs`: **8 passed, 0 failed**, including 3 provider-key selection cases and existing wake/arithmetic/barge-in policy cases.

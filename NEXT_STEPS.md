@@ -348,3 +348,11 @@ The original Aura and T1000 package identities were previously reversed in this 
 4. Then trace installed/built voice path: WakeWordService -> wake phrase capture -> transcript -> AgentOrchestrator/ChatRouter -> Speaker. Add diagnostic logs/tests around empty/failing model responses and competing speech capture; avoid repeating a premature acknowledgement as the final answer.
 5. Current diagnostics: Honor microphone capture is allowed and active/unsilenced; phone reaches PC Ollama tags; standalone Qwen3 1.7B returns `10` with thinking disabled, cold load ~20s. These checks do not prove Aura's own transcript, inference, TTS, or interruption behavior.
 6. After authorized changes, run focused/full automated tests, build and inspect exact package/signature/hash, request install approval for that exact APK, then test `Yo, yo, yo, what is five plus five?`, transcript, spoken `10`, follow-up turn, and interruption on Honor. Record every result in VOICE_TESTS.md and AI_HANDOVER.md.
+
+## App Builder output-budget retest — 2026-11-12
+
+1. The new local-only APK is installed: `com.aura.ai.debug`, SHA-256 `2C1EB3B15E6752DA95F1DD875AA68430AA7FEF1100B8DE70C12F54C672C97BFC`.
+2. Before install, Aura private data was archived at `aura-ai-integration/device-backups/com.aura.ai.debug-pre-builder-budget-20261112.tar` (SHA-256 `65ADA2145770E6B02E9F437B919A963C4FA9417DFE598FB9F4115757E849D86C`). Database and three existing HTML app files remain present.
+3. The Builder output now has a 3,072-token and 60,000-character cap. Focused tests passed 3/3 and debug APK assembly passed.
+4. Do not replace the owner's long Talk Producer prompt. Its earlier attempt timed out after 381 seconds. Wait for owner to open Builder and choose whether to retry it; verify a new HTML file and preview if generated.
+5. No generation/preview/export test after the new cap, no cloud call, and no voice check have been completed yet.

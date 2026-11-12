@@ -107,6 +107,10 @@ class AppBuilderRepository @Inject constructor(
                 messages = messages,
                 temperature = config.temperature / 100.0,
                 timeoutSeconds = config.requestTimeoutSeconds,
+                // Bound a single local build to a useful prototype-sized answer.
+                // Leaving Ollama's num_predict unset lets a large request run for
+                // several minutes before the user's configured timeout is reached.
+                maxOutputTokens = AppBuilderGenerationPolicy.MAX_OUTPUT_TOKENS,
                 maxOutputCharacters = MAX_HTML_CHARS,
             ).text
             val html = cleanHtml(output)
@@ -146,7 +150,7 @@ class AppBuilderRepository @Inject constructor(
 
     private companion object {
         const val APPS_DIRECTORY = "built_apps"
-        const val MAX_HTML_CHARS = 350_000
+        const val MAX_HTML_CHARS = AppBuilderGenerationPolicy.MAX_OUTPUT_CHARACTERS
     }
 }
 
@@ -154,4 +158,10 @@ class AppBuilderRepository @Inject constructor(
 internal object AppBuilderProviderPolicy {
     fun forBuild(config: T1000Settings): T1000Settings =
         if (config.aiProvider == AiProvider.OLLAMA) config.copy(automaticProviderFallback = false) else config
+}
+
+/** Keeps local app generation bounded so oversized requests fail promptly and predictably. */
+internal object AppBuilderGenerationPolicy {
+    const val MAX_OUTPUT_TOKENS = 3_072
+    const val MAX_OUTPUT_CHARACTERS = 60_000
 }

@@ -47,4 +47,10 @@ class AppBuilderProviderPolicyTest {
         assertFalse(effective.automaticProviderFallback)
         assertTrue(effective.ollamaCloudModel.isNotBlank())
     }
+
+    @Test
+    fun generationHasAPrototypeSizedOutputBudget() {
+        assertEquals(3_072, AppBuilderGenerationPolicy.MAX_OUTPUT_TOKENS)
+        assertEquals(60_000, AppBuilderGenerationPolicy.MAX_OUTPUT_CHARACTERS)
+    }
 }

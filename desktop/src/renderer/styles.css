@@ -850,6 +850,47 @@ button {
   background: rgba(62, 226, 255, 0.06);
 }
 
+.tool-call {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 190, 92, 0.28);
+  background: rgba(255, 190, 92, 0.05);
+}
+
+.tool-call--failed {
+  border-color: rgba(255, 100, 112, 0.32);
+  background: rgba(255, 100, 112, 0.05);
+}
+
+.tool-call__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.tool-call__args {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #05090d;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-call .row {
+  gap: 8px;
+  align-items: center;
+}
+
 .typing {
   display: inline-flex;
   gap: 4px;

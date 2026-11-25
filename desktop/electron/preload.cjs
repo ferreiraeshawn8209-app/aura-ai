@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('aura', {
   chat: {
     send: (payload) => invoke('chat:send', payload),
     stop: (requestId) => invoke('chat:stop', requestId),
+    approveTool: (requestId, callId, approved) => invoke('chat:toolApproval', { requestId, callId, approved }),
     onEvent: subscribe('chat:event'),
   },
   conversations: {

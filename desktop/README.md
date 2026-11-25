@@ -13,6 +13,8 @@ policies, but it runs as its own Electron program with its own local data folder
   existing Aura identity.
 - Encrypted credential vault (Windows DPAPI), no keys in source, no keys in the renderer.
 - Confirmation before every consequential action (destructive, financial, external, or writes).
+- Model tool calling: the assistant can call the built-in tools, and any consequential call pauses
+  the reply with an Approve/Deny card in the conversation.
 
 ## Requirements
 
@@ -144,6 +146,7 @@ desktop/
     context.cjs       builds the long-lived services
     providers.cjs     Ollama / Ollama Cloud / OpenRouter streaming + routing
     persona.cjs       Aura identity, system prompt, context window
+    agent.cjs         the turn loop: tool calls, results, approval hand-off, limits
     wake.cjs          wake phrase, command extraction, wake/sleep state machine
     voice.cjs         Windows System.Speech bridge (PowerShell child process)
     elevenlabs.cjs    speech synthesis matching the web route
@@ -190,6 +193,18 @@ fails, Aura falls back to the Windows voice and says why.
 Each tool declares a risk: `low` (read-only) runs directly, everything else requires
 `confirmed: true`, and the UI shows what will run before it does.
 
+**Tool calling.** The chat request sends the registry as provider tool definitions (Ollama and
+OpenAI-compatible formats), so the model can call a tool instead of describing it. `agent.cjs` runs
+the loop: it appends the model's tool calls and each result to the transcript, then asks the model
+for a final answer, for at most 4 rounds and 8 calls per turn. The approval gate stays in the main
+process: `tools.run` still refuses a consequential call without `confirmed: true`, and a chat turn
+waits for the owner's Approve/Deny answer (`chat:toolApproval`), treating a deny, a stop or a
+2-minute timeout as a refusal. Arguments are re-validated against the declared parameters — unknown
+keys dropped, strings clamped — and a result is serialised, clipped to 4,000 characters and labelled
+as untrusted data before the model sees it, so text inside a tool result cannot act as an instruction.
+Only local, read-only tools and note saving are registered today; there is still no shell, network
+or filesystem tool.
+
 ## Security notes
 
 - Keys are encrypted with Electron `safeStorage` (DPAPI on Windows) into one blob. If Windows
@@ -206,12 +221,13 @@ Each tool declares a risk: `low` (read-only) runs directly, everything else requ
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 58 tests, 0 failures (routing, fallback, no-retry-after-text, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
+| `npm test` | 75 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
 | `npm run smoke` | App loads from source: 6 screens, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent, 1063 characters rendered. |
 | Install path | `postinstall`, `prestart` and `presmoke` all run `scripts/ensure-electron.cjs`; with the binary hidden it reports `binary missing` and `--check` exits 1, with the binary present it reports `ready` and downloads nothing. `npm start` and `npm run smoke` both still launch after the change. |
 | Packaged executable | `dist/win-unpacked/Aura T1000.exe --smoke-test` passes the same checks, so the asar build serves the UI and bridge correctly. |
 | Windows speech synthesis | 3 SAPI voices (David, Mark, Zira) become available to the renderer after the asynchronous voice list loads, and `speechSynthesis.speak()` reaches its `start` event. |
 | Installer | `npm run dist` produced `dist/Aura-T1000-Setup-1.0.0.exe`, 121,849,945 bytes, unsigned. |
+| Tool calling | Request shapes, streamed tool-call assembly (Ollama objects and OpenRouter fragments), tool-result serialisation, argument validation, the approval gate, denial, the round limit and result clipping are unit-tested against simulated streams. A live model has not called a tool, because no provider key or local model was available. |
 | Not verified | Cloud chat and ElevenLabs speech (no credentials available), acoustic recognition (needs a person speaking), and the installer was not executed, since installing would modify this PC. |
 
 ## Known limitations
@@ -228,6 +244,11 @@ Each tool declares a risk: `low` (read-only) runs directly, everything else requ
 - The installer is unsigned, so SmartScreen warns. No auto-update channel is configured.
 - There is no global daily request counter on the desktop side; the Android app's counter is
   unchanged and unaffected.
+- **Tool calling needs a model that supports it.** Ollama tool support depends on the model and
+  version; a model that ignores the definitions simply answers in text. The loop was verified with
+  simulated provider streams, not with a live model choosing a tool.
+- Tool activity is shown in the conversation but not written into the saved conversation file, so
+  reopening a conversation shows the text and the answer, not the tool cards.
 - Tools are local-only. Research agents, scheduling, connected apps and multi-agent work are not
   implemented; the registry and IPC layer are the extension points for them, and any future
   financial, external or destructive tool must go through the same confirmation gate.

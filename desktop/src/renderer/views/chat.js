@@ -113,6 +113,75 @@ export function renderChat(container, ctx) {
     return node
   }
 
+  const findCard = (callId) =>
+    [...scroll.querySelectorAll('[data-tool-call]')].find((card) => card.dataset.toolCall === String(callId ?? ''))
+
+  const decide = (callId, approved) => {
+    const card = findCard(callId)
+    if (card) {
+      card.querySelectorAll('button').forEach((button) => {
+        button.disabled = true
+      })
+      const state = card.querySelector('[data-tool-state]')
+      if (state) state.textContent = approved ? 'Approved. Running…' : 'Denied.'
+    }
+    ctx.approveTool(callId, approved)
+  }
+
+  const toolCall = (payload) => {
+    scroll.querySelector('.empty')?.remove()
+    const host = scroll.querySelector('[data-streaming="true"]') ?? scroll.lastElementChild
+    if (!host) return
+    const needsApproval = Boolean(payload.risk) && payload.risk !== 'low'
+    const card = el(`
+      <div class="tool-call" data-tool-call="${escapeHtml(payload.callId ?? '')}" data-pending="${needsApproval ? 'true' : 'false'}">
+        <div class="tool-call__head">
+          <span class="badge badge--${escapeHtml(payload.risk || 'low')}">${escapeHtml(payload.risk || 'tool')}</span>
+          <strong>${escapeHtml(payload.name ?? 'Tool')}</strong>
+          <span class="mono small dim">${escapeHtml(payload.toolId ?? '')}</span>
+        </div>
+        <pre class="tool-call__args">${escapeHtml(JSON.stringify(payload.args ?? {}, null, 2))}</pre>
+        <div class="row">
+          ${
+            needsApproval
+              ? '<button class="btn btn--sm btn--primary" data-approve type="button">Approve and run</button><button class="btn btn--sm" data-deny type="button">Deny</button>'
+              : ''
+          }
+          <span class="small dim" data-tool-state>${needsApproval ? 'Waiting for your approval…' : 'Running…'}</span>
+        </div>
+      </div>
+    `)
+    card.querySelector('[data-approve]')?.addEventListener('click', () => decide(payload.callId, true))
+    card.querySelector('[data-deny]')?.addEventListener('click', () => decide(payload.callId, false))
+    const body = host.querySelector('.message__body') ?? host
+    // Cards stack above the streamed text, in the order the tools were called.
+    body.insertBefore(card, body.querySelector('.message__text') ?? body.querySelector('.message__meta'))
+    autoScroll()
+  }
+
+  const toolResult = (payload) => {
+    const card = findCard(payload.callId)
+    if (!card) return
+    card.removeAttribute('data-pending')
+    card.querySelectorAll('button').forEach((button) => button.remove())
+    const state = card.querySelector('[data-tool-state]')
+    if (!state) return
+    if (payload.status === 'ok') state.textContent = 'Ran.'
+    else if (payload.status === 'denied') state.textContent = 'Not approved. Nothing was run.'
+    else state.textContent = `Failed: ${payload.error ?? 'unknown error'}`
+    if (payload.status !== 'ok') card.classList.add('tool-call--failed')
+    autoScroll()
+  }
+
+  const settlePending = (message) => {
+    scroll.querySelectorAll('[data-tool-call][data-pending="true"]').forEach((card) => {
+      card.removeAttribute('data-pending')
+      card.querySelectorAll('button').forEach((button) => button.remove())
+      const state = card.querySelector('[data-tool-state]')
+      if (state) state.textContent = message
+    })
+  }
+
   const load = async () => {
     if (!state.conversationId) {
       title.textContent = 'New conversation'
@@ -213,6 +282,7 @@ export function renderChat(container, ctx) {
       if (meta) meta.textContent = `${providerLabel(route.provider)} · ${route.reason ?? route.model}`
     },
     done(payload) {
+      settlePending('No decision was needed.')
       const node = scroll.querySelector('[data-streaming="true"]')
       if (node) {
         const textNode = node.querySelector('[data-stream-text]')
@@ -236,6 +306,7 @@ export function renderChat(container, ctx) {
       autoScroll()
     },
     error(message) {
+      settlePending('The reply ended before a decision was made.')
       const node = scroll.querySelector('[data-streaming="true"]')
       if (node) {
         node.removeAttribute('data-streaming')
@@ -250,6 +321,8 @@ export function renderChat(container, ctx) {
     busy(busy) {
       setBusy(busy)
     },
+    toolCall,
+    toolResult,
   }
 
   if (settings?.voiceOutput === 'off') {
@@ -283,6 +356,14 @@ export function chatDone(payload) {
 
 export function chatError(message) {
   view?.error(message)
+}
+
+export function chatToolCall(payload) {
+  view?.toolCall(payload)
+}
+
+export function chatToolResult(payload) {
+  view?.toolResult(payload)
 }
 
 export function chatReset() {

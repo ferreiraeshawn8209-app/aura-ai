@@ -33,6 +33,7 @@ export const api = {
   chat: {
     send: (payload) => requireBridge().chat.send(payload),
     stop: (requestId) => requireBridge().chat.stop(requestId),
+    approveTool: (requestId, callId, approved) => requireBridge().chat.approveTool(requestId, callId, approved),
     onEvent: (handler) => requireBridge().chat.onEvent(handler),
   },
   conversations: {

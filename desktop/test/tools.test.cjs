@@ -5,7 +5,14 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { ToolRegistry, ConfirmationRequired, requiresConfirmation, RISK } = require('../electron/tools.cjs')
+const {
+  ToolRegistry,
+  ConfirmationRequired,
+  requiresConfirmation,
+  sanitizeArgs,
+  definitionName,
+  RISK,
+} = require('../electron/tools.cjs')
 
 async function withRegistry(run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-tools-'))
@@ -90,6 +97,54 @@ test('an empty note is refused even when confirmed', async () => {
   await withRegistry(async (registry) => {
     await assert.rejects(() => registry.run('notes.save', { text: '   ' }, { confirmed: true }), /Write the note/)
   })
+})
+
+test('definitions use provider-safe names and resolve back to registry ids', async () => {
+  await withRegistry((registry) => {
+    const definitions = registry.definitions()
+    const names = definitions.map((entry) => entry.function.name)
+    assert.ok(names.includes('notes_save'))
+    assert.ok(names.every((name) => /^[A-Za-z0-9_-]{1,64}$/.test(name)))
+    assert.equal(registry.resolve('notes_save').id, 'notes.save')
+    assert.equal(registry.resolve('notes.save').id, 'notes.save')
+    assert.equal(registry.resolve('shell_exec'), null)
+
+    const save = definitions.find((entry) => entry.function.name === 'notes_save')
+    assert.deepEqual(save.function.parameters.required, ['text'])
+    assert.equal(save.function.parameters.properties.text.type, 'string')
+    assert.equal(save.function.parameters.additionalProperties, false)
+    assert.equal(definitionName('notes.save'), 'notes_save')
+  })
+})
+
+test('model arguments are reduced to the declared parameters', async () => {
+  await withRegistry(async (registry, dir) => {
+    const saved = await registry.run(
+      'notes.save',
+      { text: '  keep me  ', extra: 'ignored', nested: { a: 1 } },
+      { confirmed: true },
+    )
+    assert.equal(saved.result.saved, true)
+    const notes = JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'))
+    assert.equal(notes[0].text, 'keep me')
+
+    const clamped = await registry.run('notes.save', { text: 'x'.repeat(5000) }, { confirmed: true })
+    assert.equal(clamped.result.saved, true)
+    const after = JSON.parse(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'))
+    assert.equal(after[0].text.length, 2000)
+
+    await assert.rejects(() => registry.run('notes.delete', {}, { confirmed: true }), /"id" is required/)
+    await assert.rejects(() => registry.run('notes.delete', ['x'], { confirmed: true }), /must be an object/)
+    await assert.rejects(() => registry.run('notes.save', { text: 'x' }, { confirmed: 'yes' }), ConfirmationRequired)
+  })
+})
+
+test('sanitizeArgs coerces scalar values and clamps long text', () => {
+  const tool = { id: 'demo', name: 'Demo', params: [{ name: 'count', required: true }, { name: 'note' }] }
+  assert.deepEqual(sanitizeArgs(tool, { count: 3, note: true }), { count: '3', note: 'true' })
+  assert.deepEqual(sanitizeArgs(tool, { count: 1, unknown: 'x' }), { count: '1' })
+  assert.throws(() => sanitizeArgs(tool, {}), /"count" is required/)
+  assert.throws(() => sanitizeArgs(tool, 'nope'), /must be an object/)
 })
 
 test('an unknown tool cannot be run', async () => {

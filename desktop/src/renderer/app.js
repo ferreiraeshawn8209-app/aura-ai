@@ -1,7 +1,18 @@
 import { api } from './api.js'
 import { escapeHtml, toast, providerLabel } from './ui.js'
 import { renderDashboard } from './views/dashboard.js'
-import { renderChat, chatUser, chatStarted, chatDelta, chatRoute, chatDone, chatError, chatReset } from './views/chat.js'
+import {
+  renderChat,
+  chatUser,
+  chatStarted,
+  chatDelta,
+  chatRoute,
+  chatDone,
+  chatError,
+  chatReset,
+  chatToolCall,
+  chatToolResult,
+} from './views/chat.js'
 import { renderHistory } from './views/history.js'
 import { renderTools } from './views/tools.js'
 import { renderSettings } from './views/settings.js'
@@ -41,6 +52,7 @@ const ctx = {
   newConversation,
   sendMessage,
   stopStreaming,
+  approveTool,
   speak,
   startVoice,
   stopVoice,
@@ -198,6 +210,17 @@ async function stopStreaming() {
   await api.chat.stop(requestId)
 }
 
+async function approveTool(callId, approved) {
+  const requestId = state.chat.requestId
+  if (!requestId) return
+  try {
+    const result = await api.chat.approveTool(requestId, callId, approved)
+    if (result?.accepted === false) toast('That approval is no longer pending.', 'warn')
+  } catch (error) {
+    toast(`The approval could not be sent: ${error.message}`, 'bad')
+  }
+}
+
 function handleChatEvent(event) {
   if (!event) return
   switch (event.type) {
@@ -216,6 +239,10 @@ function handleChatEvent(event) {
       state.chat.route = { provider: event.provider, model: event.model, reason: event.reason }
       chatRoute(event)
       updateStatusBar()
+      break
+    case 'tool':
+      if (event.phase === 'call') chatToolCall(event)
+      else if (event.phase === 'result') chatToolResult(event)
       break
     case 'done':
       state.chat.streaming = false

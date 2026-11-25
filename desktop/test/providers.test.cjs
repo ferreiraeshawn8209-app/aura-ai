@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { chat, probeOllama, normalizeMessages, isQwen3, ProviderError } = require('../electron/providers.cjs')
+const { chat, probeOllama, normalizeMessages, isQwen3, ProviderError, MAX_MESSAGES } = require('../electron/providers.cjs')
 
 const SETTINGS = {
   providerMode: 'auto',
@@ -206,6 +206,145 @@ test('probeOllama reports an unreachable model without throwing', async () => {
   )
 })
 
+const TOOLS = [
+  {
+    type: 'function',
+    function: { name: 'clock_now', description: 'Clock', parameters: { type: 'object', properties: {}, required: [] } },
+  },
+]
+
+test('Ollama requests carry the tool definitions and return the calls', async () => {
+  let body = null
+  await withFetch(
+    async (_url, init) => {
+      body = JSON.parse(init.body)
+      return ndjson(
+        { message: { content: 'Checking. ' }, done: false },
+        { message: { content: '', tool_calls: [{ function: { name: 'clock_now', arguments: {} } }] }, done: false },
+        { message: { content: '' }, done: true, prompt_eval_count: 7, eval_count: 3 },
+      )
+    },
+    async () => {
+      const result = await chat({
+        settings: { ...SETTINGS, providerMode: 'local' },
+        vault: VAULT_EMPTY,
+        messages: MESSAGES,
+        tools: TOOLS,
+      })
+      assert.deepEqual(body.tools, TOOLS)
+      assert.equal(result.text, 'Checking. ')
+      assert.equal(result.toolCalls.length, 1)
+      assert.equal(result.toolCalls[0].name, 'clock_now')
+      assert.equal(result.toolCalls[0].arguments, '{}')
+      assert.match(result.toolCalls[0].id, /^call_/)
+    },
+  )
+})
+
+test('a tool-only reply is not treated as an empty answer', async () => {
+  await withFetch(
+    async () =>
+      ndjson({ message: { content: '', tool_calls: [{ function: { name: 'clock_now', arguments: {} } }] }, done: true }),
+    async () => {
+      const result = await chat({
+        settings: { ...SETTINGS, providerMode: 'local' },
+        vault: VAULT_EMPTY,
+        messages: MESSAGES,
+        tools: TOOLS,
+      })
+      assert.equal(result.text, '')
+      assert.equal(result.toolCalls.length, 1)
+    },
+  )
+})
+
+test('OpenRouter tool-call fragments are assembled into one call', async () => {
+  let body = null
+  await withFetch(
+    async (_url, init) => {
+      body = JSON.parse(init.body)
+      return sse(
+        { choices: [{ delta: { content: '' } }] },
+        {
+          choices: [
+            { delta: { tool_calls: [{ index: 0, id: 'call_abc', function: { name: 'notes_save', arguments: '{"text":' } }] } },
+          ],
+        },
+        { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"buy milk"}' } }] } }] },
+      )
+    },
+    async () => {
+      const result = await chat({
+        settings: { ...SETTINGS, providerMode: 'cloud' },
+        vault: VAULT_WITH_KEY,
+        messages: MESSAGES,
+        tools: TOOLS,
+      })
+      assert.deepEqual(body.tools, TOOLS)
+      assert.equal(result.toolCalls.length, 1)
+      assert.deepEqual(result.toolCalls[0], { id: 'call_abc', name: 'notes_save', arguments: '{"text":"buy milk"}' })
+    },
+  )
+})
+
+test('tool results are serialised in each provider format', async () => {
+  const transcript = [
+    { role: 'system', content: 'rules' },
+    { role: 'user', content: 'save a note' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'call_1', name: 'notes_save', arguments: '{"text":"hi"}' }] },
+    { role: 'tool', content: '{"status":"ok"}', toolName: 'notes_save', toolCallId: 'call_1' },
+  ]
+
+  let ollamaBody = null
+  await withFetch(
+    async (_url, init) => {
+      ollamaBody = JSON.parse(init.body)
+      return ndjson({ message: { content: 'Saved.' }, done: true })
+    },
+    () =>
+      chat({
+        settings: { ...SETTINGS, providerMode: 'local' },
+        vault: VAULT_EMPTY,
+        messages: transcript,
+        tools: TOOLS,
+      }),
+  )
+  assert.deepEqual(ollamaBody.messages[2].tool_calls, [{ function: { name: 'notes_save', arguments: { text: 'hi' } } }])
+  assert.deepEqual(ollamaBody.messages[3], { role: 'tool', content: '{"status":"ok"}', tool_name: 'notes_save' })
+
+  let openRouterBody = null
+  await withFetch(
+    async (_url, init) => {
+      openRouterBody = JSON.parse(init.body)
+      return sse({ choices: [{ delta: { content: 'Saved.' } }] })
+    },
+    () =>
+      chat({
+        settings: { ...SETTINGS, providerMode: 'cloud' },
+        vault: VAULT_WITH_KEY,
+        messages: transcript,
+        tools: TOOLS,
+      }),
+  )
+  assert.equal(openRouterBody.messages[2].content, null)
+  assert.deepEqual(openRouterBody.messages[2].tool_calls, [
+    { id: 'call_1', type: 'function', function: { name: 'notes_save', arguments: '{"text":"hi"}' } },
+  ])
+  assert.deepEqual(openRouterBody.messages[3], { role: 'tool', tool_call_id: 'call_1', content: '{"status":"ok"}' })
+})
+
+test('tool messages are validated and capped', () => {
+  const normalized = normalizeMessages([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'clock_now', arguments: {} }] },
+    { role: 'tool', content: 'ok', toolName: 'clock_now', toolCallId: 'c1' },
+  ])
+  assert.equal(normalized[1].toolCalls[0].arguments, '{}')
+  assert.equal(normalized[2].toolName, 'clock_now')
+  assert.throws(() => normalizeMessages([{ role: 'tool', content: 'x' }]), /missing the tool/)
+  assert.throws(() => normalizeMessages([{ role: 'assistant', content: '  ' }]), /empty/)
+})
+
 test('Qwen 3 models are detected and messages are validated', () => {
   assert.equal(isQwen3('qwen3:1.7b'), true)
   assert.equal(isQwen3('Qwen3.5'), true)
@@ -214,8 +353,8 @@ test('Qwen 3 models are detected and messages are validated', () => {
 
   assert.equal(normalizeMessages([{ role: 'user', content: 'ok' }]).length, 1)
   assert.throws(() => normalizeMessages([]), /nothing to send/)
-  assert.throws(() => normalizeMessages([{ role: 'tool', content: 'x' }]), /role is not valid/)
+  assert.throws(() => normalizeMessages([{ role: 'developer', content: 'x' }]), /role is not valid/)
   assert.throws(() => normalizeMessages([{ role: 'user', content: '   ' }]), /empty/)
-  const tooMany = Array.from({ length: 61 }, () => ({ role: 'user', content: 'x' }))
+  const tooMany = Array.from({ length: MAX_MESSAGES + 1 }, () => ({ role: 'user', content: 'x' }))
   assert.throws(() => normalizeMessages(tooMany), /too long/)
 })

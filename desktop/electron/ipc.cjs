@@ -10,11 +10,52 @@ const providers = require('./providers.cjs')
 const { buildMessages } = require('./persona.cjs')
 const { systemInfo, cpuPercent } = require('./diagnostics.cjs')
 const { ConfirmationRequired } = require('./tools.cjs')
+const { runTurn } = require('./agent.cjs')
 const { WakeSession } = require('./wake.cjs')
 
 const ACTIVE_CHATS = new Map()
 const SECRET_NAMES = ['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey']
+const APPROVAL_TIMEOUT_MS = 120_000
+/** Pending tool approvals, keyed `requestId:callId`; the value settles the waiting promise. */
+const PENDING_APPROVALS = new Map()
 let wakeSession = null
+
+function approvalKey(requestId, callId) {
+  return `${requestId}:${callId}`
+}
+
+function settleApprovals(requestId) {
+  for (const [key, finish] of [...PENDING_APPROVALS]) {
+    if (key.startsWith(`${requestId}:`)) finish(false)
+  }
+}
+
+/**
+ * Waits for the owner's decision on one tool call. A stop, a timeout or a missing answer all count
+ * as a refusal, so a turn can never hang on an approval the owner never saw.
+ */
+function awaitApproval({ requestId, callId, signal }) {
+  return new Promise((resolve) => {
+    const key = approvalKey(requestId, callId)
+    let settled = false
+    const finish = (approved) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      PENDING_APPROVALS.delete(key)
+      resolve(approved)
+    }
+    const onAbort = () => finish(false)
+    const timer = setTimeout(() => finish(false), APPROVAL_TIMEOUT_MS)
+    if (signal?.aborted) {
+      finish(false)
+      return
+    }
+    PENDING_APPROVALS.set(key, finish)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 function senderFor(event) {
   const sender = event.sender
@@ -132,15 +173,42 @@ function registerIpc(context, { getWindow }) {
     const channel = senderFor(event)
     const emit = (type, data = {}) => channel.send('chat:event', { requestId, type, conversationId, ...data })
 
+    // Tool execution stays here, in the main process: the model can request a tool, but only this
+    // gate decides whether it runs, and a consequential tool waits for the owner's answer.
+    const toolRunner = async ({ toolId, callId, args }) => {
+      let tool
+      try {
+        tool = tools.get(toolId)
+      } catch (error) {
+        return { ok: false, error: error.message }
+      }
+      if (tool.requiresConfirmation) {
+        const approved = await awaitApproval({ requestId, callId, signal: controller.signal })
+        if (!approved) return { denied: true }
+      }
+      try {
+        const result = await tools.run(toolId, args, { confirmed: tool.requiresConfirmation })
+        diagnostics.info('A tool ran during a chat turn.', { tool: result.tool, risk: result.risk })
+        return { ok: true, ...result }
+      } catch (error) {
+        diagnostics.warn('A tool failed during a chat turn.', { tool: toolId, reason: error.message })
+        return { ok: false, error: error.message }
+      }
+    }
+
     emit('start', {})
     try {
-      const result = await providers.chat({
+      const result = await runTurn({
+        chat: providers.chat,
+        toolRunner,
         settings: current,
         vault,
         messages,
+        tools,
         signal: controller.signal,
         onDelta: (delta) => emit('delta', { text: delta }),
         onRoute: (route) => emit('route', route),
+        onToolEvent: (toolEvent) => emit('tool', toolEvent),
         logger: diagnostics,
       })
       const saved = conversations.append(conversationId, {
@@ -184,6 +252,7 @@ function registerIpc(context, { getWindow }) {
       emit(cancelled ? 'cancelled' : 'error', { message: cancelled ? 'Stopped.' : error.message })
       return { ok: false, error: cancelled ? 'Stopped.' : error.message, cancelled, requestId, conversationId }
     } finally {
+      settleApprovals(requestId)
       ACTIVE_CHATS.delete(requestId)
     }
   })
@@ -193,6 +262,17 @@ function registerIpc(context, { getWindow }) {
     if (!controller) return { stopped: false }
     controller.abort()
     return { stopped: true }
+  })
+
+  ipcMain.handle('chat:toolApproval', (_event, payload) => {
+    const requestId = String(payload?.requestId ?? '')
+    const callId = String(payload?.callId ?? '')
+    const finish = PENDING_APPROVALS.get(approvalKey(requestId, callId))
+    if (!finish) return { accepted: false }
+    const approved = payload?.approved === true
+    finish(approved)
+    diagnostics.info('A chat tool approval was answered.', { approved })
+    return { accepted: true, approved }
   })
 
   ipcMain.handle('conversations:list', () => conversations.list())

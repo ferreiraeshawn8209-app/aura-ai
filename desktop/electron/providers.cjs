@@ -39,20 +39,102 @@ function isQwen3(model) {
   return /^qwen3(?::|\.)/i.test(String(model ?? ''))
 }
 
+const MAX_MESSAGES = 80
+const MAX_TOOL_ARGUMENTS = 4000
+const MAX_TOOL_CALLS = 8
+
+/** Model-supplied tool calls are capped and normalised to `{ id, name, arguments }` (JSON text). */
+function normalizeToolCalls(calls) {
+  if (!Array.isArray(calls)) return []
+  const normalized = []
+  for (const call of calls.slice(0, MAX_TOOL_CALLS)) {
+    const name = String(call?.name ?? '').trim().slice(0, 80)
+    if (!name) continue
+    const raw = call?.arguments
+    const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? {})
+    normalized.push({
+      id: String(call?.id ?? `call_${normalized.length}`).slice(0, 80),
+      name,
+      arguments: (text || '{}').slice(0, MAX_TOOL_ARGUMENTS),
+    })
+  }
+  return normalized
+}
+
 function normalizeMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) throw new ProviderError('There is nothing to send yet.')
-  if (messages.length > 60) throw new ProviderError('This conversation is too long to send. Start a new one.')
+  if (messages.length > MAX_MESSAGES) throw new ProviderError('This conversation is too long to send. Start a new one.')
   let total = 0
   const normalized = messages.map((message) => {
     const role = message?.role
-    if (!['system', 'user', 'assistant'].includes(role)) throw new ProviderError('That message role is not valid.')
-    if (typeof message.content !== 'string' || !message.content.trim()) throw new ProviderError('The message is empty.')
+    if (!['system', 'user', 'assistant', 'tool'].includes(role)) {
+      throw new ProviderError('That message role is not valid.')
+    }
+    if (role === 'tool') {
+      const toolName = String(message.toolName ?? '').trim().slice(0, 80)
+      if (!toolName) throw new ProviderError('A tool result is missing the tool it belongs to.')
+      const content = String(message.content ?? '').slice(0, 8000)
+      total += content.length
+      return { role, content, toolName, toolCallId: String(message.toolCallId ?? '').slice(0, 80) }
+    }
+    if (typeof message.content !== 'string') throw new ProviderError('The message is empty.')
+    const toolCalls = role === 'assistant' ? normalizeToolCalls(message.toolCalls) : []
     const content = message.content.slice(0, 24_000)
+    if (!content.trim() && !toolCalls.length) throw new ProviderError('The message is empty.')
     total += content.length
-    return { role, content }
+    return toolCalls.length ? { role, content, toolCalls } : { role, content }
   })
-  if (total > 120_000) throw new ProviderError('This conversation is too large to send.')
+  if (total > 160_000) throw new ProviderError('This conversation is too large to send.')
   return normalized
+}
+
+/** Ollama wants tool arguments as an object and names the tool on each result. */
+function toOllamaMessage(message) {
+  if (message.role === 'tool') {
+    return { role: 'tool', content: message.content, tool_name: message.toolName }
+  }
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    return {
+      role: 'assistant',
+      content: message.content,
+      tool_calls: message.toolCalls.map((call) => ({
+        function: { name: call.name, arguments: parseArgumentsObject(call.arguments) },
+      })),
+    }
+  }
+  return { role: message.role, content: message.content }
+}
+
+/** OpenAI-compatible APIs want JSON text for arguments and an id on each result. */
+function toOpenAiMessage(message) {
+  if (message.role === 'tool') {
+    return {
+      role: 'tool',
+      tool_call_id: message.toolCallId || message.toolName,
+      content: message.content,
+    }
+  }
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    return {
+      role: 'assistant',
+      content: message.content || null,
+      tool_calls: message.toolCalls.map((call) => ({
+        id: call.id || `call_${call.name}`,
+        type: 'function',
+        function: { name: call.name, arguments: call.arguments || '{}' },
+      })),
+    }
+  }
+  return { role: message.role, content: message.content }
+}
+
+function parseArgumentsObject(text) {
+  try {
+    const value = JSON.parse(text || '{}')
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  } catch {
+    return {}
+  }
 }
 
 /** Reads a streaming body line by line; a thrown error inside [onLine] stops the stream. */
@@ -147,6 +229,7 @@ async function streamOllamaChat({
   headers,
   model,
   messages,
+  tools = [],
   onDelta,
   signal,
   timeoutMs = CHAT_TIMEOUT_MS,
@@ -161,7 +244,13 @@ async function streamOllamaChat({
     response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify({ model, messages, stream: true, ...(think ? { think: false } : {}) }),
+      body: JSON.stringify({
+        model,
+        messages: messages.map(toOllamaMessage),
+        stream: true,
+        ...(think ? { think: false } : {}),
+        ...(tools.length ? { tools } : {}),
+      }),
       signal: combinedSignal(timeoutMs, signal),
     })
   } catch (error) {
@@ -174,6 +263,7 @@ async function streamOllamaChat({
   }
   let text = ''
   let usage = null
+  const toolCalls = []
   await readLines(response, (line) => {
     let payload
     try {
@@ -187,21 +277,33 @@ async function streamOllamaChat({
       text += delta
       onDelta(delta)
     }
+    if (Array.isArray(payload?.message?.tool_calls)) {
+      for (const call of normalizeToolCalls(
+        payload.message.tool_calls.map((entry) => ({
+          id: entry?.id,
+          name: entry?.function?.name,
+          arguments: entry?.function?.arguments,
+        })),
+      )) {
+        if (toolCalls.length < MAX_TOOL_CALLS) toolCalls.push(call)
+      }
+    }
     if (payload?.done) {
       usage = { promptTokens: payload.prompt_eval_count ?? null, completionTokens: payload.eval_count ?? null }
     }
   })
-  if (!text.trim()) throw new ProviderError(emptyMessage, { code: 'empty_reply' })
-  return { text, usage }
+  if (!text.trim() && !toolCalls.length) throw new ProviderError(emptyMessage, { code: 'empty_reply' })
+  return { text, usage, toolCalls }
 }
 
-function streamOllama({ baseUrl, model, messages, onDelta, signal, timeoutMs }) {
+function streamOllama({ baseUrl, model, messages, tools, onDelta, signal, timeoutMs }) {
   const address = normalizeBaseUrl(baseUrl, 'http://127.0.0.1:11434')
   return streamOllamaChat({
     url: `${address}/api/chat`,
     headers: {},
     model,
     messages,
+    tools,
     onDelta,
     signal,
     timeoutMs,
@@ -217,12 +319,13 @@ function streamOllama({ baseUrl, model, messages, onDelta, signal, timeoutMs }) 
   })
 }
 
-function streamOllamaCloud({ apiKey, model, messages, onDelta, signal, timeoutMs }) {
+function streamOllamaCloud({ apiKey, model, messages, tools, onDelta, signal, timeoutMs }) {
   return streamOllamaChat({
     url: `${OLLAMA_CLOUD_URL}/api/chat`,
     headers: { Authorization: `Bearer ${apiKey}` },
     model,
     messages,
+    tools,
     onDelta,
     signal,
     timeoutMs,
@@ -247,7 +350,7 @@ function openRouterError(status, detail) {
   return detail || `OpenRouter returned ${status}.`
 }
 
-async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, timeoutMs = 120_000 }) {
+async function streamOpenRouter({ apiKey, model, messages, tools = [], onDelta, signal, timeoutMs = 120_000 }) {
   let response
   try {
     response = await fetch(`${OPENROUTER_URL}/chat/completions`, {
@@ -258,7 +361,12 @@ async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, time
         'HTTP-Referer': 'https://aura.local',
         'X-Title': 'Aura T1000',
       },
-      body: JSON.stringify({ model, messages, stream: true }),
+      body: JSON.stringify({
+        model,
+        messages: messages.map(toOpenAiMessage),
+        stream: true,
+        ...(tools.length ? { tools } : {}),
+      }),
       signal: combinedSignal(timeoutMs, signal),
     })
   } catch (error) {
@@ -275,6 +383,8 @@ async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, time
   }
   let text = ''
   let usage = null
+  // OpenAI-compatible streams send tool calls in fragments: id and name first, then JSON text.
+  const partial = []
   await readLines(response, (line) => {
     if (!line.startsWith('data:')) return
     const data = line.slice(5).trim()
@@ -288,10 +398,22 @@ async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, time
     if (payload?.error) {
       throw new ProviderError(String(payload.error.message ?? payload.error).slice(0, 300), { code: 'openrouter_error' })
     }
-    const delta = payload?.choices?.[0]?.delta?.content
-    if (typeof delta === 'string' && delta) {
-      text += delta
-      onDelta(delta)
+    const delta = payload?.choices?.[0]?.delta
+    if (typeof delta?.content === 'string' && delta.content) {
+      text += delta.content
+      onDelta(delta.content)
+    }
+    if (Array.isArray(delta?.tool_calls)) {
+      for (const part of delta.tool_calls) {
+        const index = Number.isInteger(part?.index) ? part.index : partial.length
+        if (index >= MAX_TOOL_CALLS) continue
+        const slot = (partial[index] ??= { id: '', name: '', arguments: '' })
+        if (part?.id) slot.id = String(part.id).slice(0, 80)
+        if (part?.function?.name) slot.name = String(part.function.name).slice(0, 80)
+        if (typeof part?.function?.arguments === 'string') {
+          slot.arguments = (slot.arguments + part.function.arguments).slice(0, MAX_TOOL_ARGUMENTS)
+        }
+      }
     }
     if (payload?.usage) {
       usage = {
@@ -300,8 +422,11 @@ async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, time
       }
     }
   })
-  if (!text.trim()) throw new ProviderError('OpenRouter returned an empty reply.', { code: 'empty_reply' })
-  return { text, usage }
+  const toolCalls = normalizeToolCalls(partial.filter(Boolean))
+  if (!text.trim() && !toolCalls.length) {
+    throw new ProviderError('OpenRouter returned an empty reply.', { code: 'empty_reply' })
+  }
+  return { text, usage, toolCalls }
 }
 
 /**
@@ -312,7 +437,7 @@ async function streamOpenRouter({ apiKey, model, messages, onDelta, signal, time
  * provider takes over. A stream that has already produced text is never retried on another
  * provider, because that would duplicate the answer on screen.
  */
-async function chat({ settings, vault, messages, onDelta = () => {}, onRoute = () => {}, signal, logger }) {
+async function chat({ settings, vault, messages, tools = [], onDelta = () => {}, onRoute = () => {}, signal, logger }) {
   const normalized = normalizeMessages(messages)
   const started = Date.now()
   const mode = settings.providerMode
@@ -328,6 +453,7 @@ async function chat({ settings, vault, messages, onDelta = () => {}, onRoute = (
       baseUrl: settings.ollamaBaseUrl,
       model: settings.ollamaModel,
       messages: normalized,
+      tools,
       onDelta: emit,
       signal,
     })
@@ -342,8 +468,8 @@ async function chat({ settings, vault, messages, onDelta = () => {}, onRoute = (
     onRoute({ provider: cloud.provider, model: cloud.model, reason })
     const result =
       cloud.provider === 'openrouter'
-        ? await streamOpenRouter({ apiKey: cloud.apiKey, model: cloud.model, messages: normalized, onDelta: emit, signal })
-        : await streamOllamaCloud({ apiKey: cloud.apiKey, model: cloud.model, messages: normalized, onDelta: emit, signal })
+        ? await streamOpenRouter({ apiKey: cloud.apiKey, model: cloud.model, messages: normalized, tools, onDelta: emit, signal })
+        : await streamOllamaCloud({ apiKey: cloud.apiKey, model: cloud.model, messages: normalized, tools, onDelta: emit, signal })
     return {
       ...result,
       provider: cloud.provider,
@@ -444,5 +570,7 @@ module.exports = {
   listCloudModels,
   testProviders,
   normalizeMessages,
+  normalizeToolCalls,
   isQwen3,
+  MAX_MESSAGES,
 }

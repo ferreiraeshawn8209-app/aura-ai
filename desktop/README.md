@@ -178,6 +178,17 @@ Each tool declares a risk: `low` (read-only) runs directly, everything else requ
 - Deleting a conversation, running a write/destructive/financial/external tool, or sending a message
   to a cloud provider is always an explicit, visible action.
 
+## Verified in this build (2026-11-25)
+
+| Check | Result |
+| --- | --- |
+| `npm test` | 58 tests, 0 failures (routing, fallback, no-retry-after-text, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
+| `npm run smoke` | App loads from source: 6 screens, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent, 1063 characters rendered. |
+| Packaged executable | `dist/win-unpacked/Aura T1000.exe --smoke-test` passes the same checks, so the asar build serves the UI and bridge correctly. |
+| Windows speech synthesis | 3 SAPI voices (David, Mark, Zira) become available to the renderer after the asynchronous voice list loads, and `speechSynthesis.speak()` reaches its `start` event. |
+| Installer | `npm run dist` produced `dist/Aura-T1000-Setup-1.0.0.exe`, 121,849,945 bytes, unsigned. |
+| Not verified | Cloud chat and ElevenLabs speech (no credentials available), acoustic recognition (needs a person speaking), and the installer was not executed, since installing would modify this PC. |
+
 ## Known limitations
 
 - **Cloud chat and ElevenLabs were implemented but not exercised end-to-end**, because no

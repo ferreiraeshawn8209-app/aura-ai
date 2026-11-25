@@ -205,7 +205,8 @@ async function runSmokeTest() {
   const result = { ok: false }
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('The renderer did not load within 25 seconds.')), 25_000)
+      // Generous on purpose: a cold start on a CI runner can be much slower than this PC.
+      const timer = setTimeout(() => reject(new Error('The renderer did not load within 60 seconds.')), 60_000)
       mainWindow.webContents.once('did-finish-load', () => {
         clearTimeout(timer)
         resolve()
@@ -217,6 +218,12 @@ async function runSmokeTest() {
     })
     result.renderer = await mainWindow.webContents.executeJavaScript(`(async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const pageErrors = [];
+      window.addEventListener('error', (event) => pageErrors.push(String(event.message || 'script error')));
+      window.addEventListener('unhandledrejection', (event) => {
+        const reason = event.reason;
+        pageErrors.push(String((reason && reason.message) || reason || 'unhandled rejection'));
+      });
       await wait(500);
       const nav = [...document.querySelectorAll('[data-nav]')].map((node) => node.getAttribute('data-nav'));
       const api = window.aura ? Object.keys(window.aura) : [];
@@ -224,6 +231,36 @@ async function runSmokeTest() {
       const settings = window.aura ? await window.aura.settings.get() : null;
       const tools = window.aura ? await window.aura.tools.list() : [];
       const voices = typeof speechSynthesis === 'undefined' ? [] : speechSynthesis.getVoices().map((voice) => voice.name);
+
+      // Open every screen and wait for it to draw, so a runtime error in any view fails the run.
+      const views = [];
+      for (const name of nav) {
+        const button = document.querySelector('[data-nav="' + name + '"]');
+        if (!button) {
+          views.push({ name, rendered: false, characters: 0, renderError: 'no navigation button' });
+          continue;
+        }
+        button.click();
+        let container = null;
+        let characters = 0;
+        for (let attempt = 0; attempt < 80; attempt += 1) {
+          await wait(100);
+          container = document.querySelector('[data-view]');
+          if (!container || container.dataset.view !== name) continue;
+          characters = container.innerText.trim().length;
+          if (characters >= 40) break;
+        }
+        const notice = container ? container.querySelector('.notice--warn') : null;
+        const renderError = notice && /failed to render/i.test(notice.textContent || '') ? notice.textContent.trim() : '';
+        views.push({
+          name,
+          rendered: Boolean(container) && container.dataset.view === name,
+          characters,
+          renderError,
+        });
+      }
+      document.querySelector('[data-nav="dashboard"]')?.click();
+      await wait(300);
       return {
         title: document.title,
         nav,
@@ -236,9 +273,14 @@ async function runSmokeTest() {
         nodeIsolated: typeof window.require === 'undefined' && typeof window.process === 'undefined',
         bodyCharacters: document.body.innerText.trim().length,
         renderedViews: document.querySelectorAll('[data-view]').length,
+        views,
+        pageErrors: pageErrors.slice(0, 5),
       };
     })()`)
     const probe = result.renderer
+    const viewsOk =
+      probe.views.length === probe.nav.length &&
+      probe.views.every((view) => view.rendered && view.characters >= 40 && !view.renderError)
     result.ok =
       probe.nav.length >= 5 &&
       probe.api.length >= 8 &&
@@ -246,7 +288,22 @@ async function runSmokeTest() {
       probe.toolCount >= 3 &&
       probe.nodeIsolated &&
       probe.bodyCharacters > 200 &&
-      probe.renderedViews >= 1
+      probe.renderedViews >= 1 &&
+      viewsOk &&
+      probe.pageErrors.length === 0
+    if (!viewsOk || probe.pageErrors.length) {
+      result.error = [
+        ...probe.views
+          .filter((view) => !view.rendered || view.characters < 40 || view.renderError)
+          .map(
+            (view) =>
+              `${view.name}: ${
+                view.renderError || (view.rendered ? `${view.characters} characters` : 'did not render')
+              }`,
+          ),
+        ...probe.pageErrors.map((message) => `page error: ${message}`),
+      ].join('; ')
+    }
   } catch (error) {
     result.error = error?.message ?? String(error)
   }

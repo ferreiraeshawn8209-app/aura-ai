@@ -81,8 +81,13 @@ npm run smoke     # launches the real app headlessly, checks the UI and bridge, 
 ```
 
 `npm test` needs no network, no keys and no display. `npm run smoke` starts Electron, loads the
-renderer, reads the navigation, bridge surface, wake phrase and tool list, prints one
-`SMOKE_RESULT {...}` line and exits with a non-zero code if a check fails.
+renderer, opens all six screens, reads the navigation, bridge surface, wake phrase and tool list,
+prints one `SMOKE_RESULT {...}` line and exits with a non-zero code if a check fails — including a
+screen that failed to render or an uncaught error in the page.
+
+`.github/workflows/desktop-ci.yml` runs on `windows-latest` for changes under `desktop/`: it
+installs the dependencies, runs `npm test`, `npm run smoke` and `npm run dist`, and uploads the
+installer as a build artifact. The workflow itself has not run on GitHub yet.
 
 ## Configuration
 
@@ -222,12 +227,13 @@ or filesystem tool.
 | Check | Result |
 | --- | --- |
 | `npm test` | 75 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
-| `npm run smoke` | App loads from source: 6 screens, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent, 1063 characters rendered. |
+| `npm run smoke` | App loads from source and every screen is opened: dashboard, conversation, history, tools, settings and diagnostics all render (191–1970 characters each), no page error, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent. A deliberately broken view fails the run with `ok:false` and names that screen. |
 | Install path | `postinstall`, `prestart` and `presmoke` all run `scripts/ensure-electron.cjs`; with the binary hidden it reports `binary missing` and `--check` exits 1, with the binary present it reports `ready` and downloads nothing. `npm start` and `npm run smoke` both still launch after the change. |
 | Packaged executable | `dist/win-unpacked/Aura T1000.exe --smoke-test` passes the same checks, so the asar build serves the UI and bridge correctly. |
 | Windows speech synthesis | 3 SAPI voices (David, Mark, Zira) become available to the renderer after the asynchronous voice list loads, and `speechSynthesis.speak()` reaches its `start` event. |
 | Installer | `npm run dist` produced `dist/Aura-T1000-Setup-1.0.0.exe`, 121,849,945 bytes, unsigned. |
 | Tool calling | Request shapes, streamed tool-call assembly (Ollama objects and OpenRouter fragments), tool-result serialisation, argument validation, the approval gate, denial, the round limit and result clipping are unit-tested against simulated streams. A live model has not called a tool, because no provider key or local model was available. |
+| Desktop CI | The workflow file is added and each of its steps was run by hand on this PC; it has not executed on a GitHub runner yet. |
 | Not verified | Cloud chat and ElevenLabs speech (no credentials available), acoustic recognition (needs a person speaking), and the installer was not executed, since installing would modify this PC. |
 
 ## Known limitations

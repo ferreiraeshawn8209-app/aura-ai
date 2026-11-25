@@ -1,0 +1,61 @@
+name: Desktop CI
+
+on:
+  push:
+    paths:
+      - '.github/workflows/desktop-ci.yml'
+      - 'desktop/**'
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-ci.yml'
+      - 'desktop/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: desktop
+
+jobs:
+  windows:
+    name: Unit tests, smoke test, and installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Smoke test every screen
+        run: npm run smoke
+
+      - name: Build the NSIS installer
+        run: npm run dist
+
+      - name: Upload the installer
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: aura-desktop-installer-${{ github.sha }}
+          path: desktop/dist/*.exe
+          if-no-files-found: error
+          retention-days: 14

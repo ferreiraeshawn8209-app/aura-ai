@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('aura', {
     localModels: () => invoke('providers:localModels'),
     cloudModels: () => invoke('providers:cloudModels'),
     elevenLabsVoices: () => invoke('providers:elevenLabsVoices'),
+    pullModel: (model) => invoke('providers:pullModel', { model }),
+    cancelPull: (requestId) => invoke('providers:cancelPull', requestId),
+    onPullProgress: subscribe('setup:pullProgress'),
+  },
+  setup: {
+    status: () => invoke('setup:status'),
   },
   chat: {
     send: (payload) => invoke('chat:send', payload),

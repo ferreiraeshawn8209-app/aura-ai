@@ -4,7 +4,7 @@ A native-feeling Windows desktop client for the Aura/T1000 assistant. It is a se
 from the Android app and the Next.js web app: it reuses their AI endpoints, voice identity and
 policies, but it runs as its own Electron program with its own local data folder.
 
-- Dark, responsive interface with Overview, Conversation, History, Tools, Settings and Diagnostics.
+- Dark, responsive interface with Overview, Setup, Conversation, History, Tools, Settings and Diagnostics.
 - Local-first AI: Ollama on this PC answers first; a configured cloud provider takes over only when
   local is unreachable or fails before producing any text.
 - Voice in and out: Windows speech recognition (offline), Windows speech synthesis, and optional
@@ -15,6 +15,8 @@ policies, but it runs as its own Electron program with its own local data folder
 - Confirmation before every consequential action (destructive, financial, external, or writes).
 - Model tool calling: the assistant can call the built-in tools, and any consequential call pauses
   the reply with an Approve/Deny card in the conversation.
+- First-run setup: checks Ollama, offers to pull the configured model, tests the recognizer and the
+  voice, and points at the key fields in Settings.
 
 ## Requirements
 
@@ -58,6 +60,29 @@ On a slow or proxied network set `ELECTRON_MIRROR` before the command, for examp
 installer. If a download fails the command exits non-zero, says so, and leaves the rest of the
 project untouched.
 
+## First run
+
+A new install opens the **Setup** screen until it is finished or skipped, and the rail item reopens
+it later. Aura needs one working route — a pulled local model or a cloud key — before it can answer,
+so the screen checks the four things a fresh install is usually missing:
+
+1. **Local model.** It probes Ollama at the configured address and reports whether the configured
+   model is installed, listing the ones that are. If Ollama answers but the model is missing,
+   **Pull model** downloads it through Ollama with a progress bar; the pull can be stopped, and it
+   stops if you leave the screen. If Ollama is not running, **Get Ollama** opens the download page.
+2. **Cloud key (optional).** It shows whether the configured provider has a saved key, with a
+   button that opens Settings → Provider routing where the key fields are. No key is needed while
+   local Ollama answers.
+3. **Microphone.** **Test recognizer** runs the same offline Windows probe as Diagnostics and lists
+   the recognizers installed for the chosen language. Listening itself still starts with the
+   microphone button, and the wake phrase is unchanged.
+4. **Voice output.** **Play test phrase** speaks one sentence through the current setting — the
+   Windows voice or ElevenLabs — so the volume and voice can be checked. When spoken replies are
+   off, the screen says so instead of playing.
+
+**Finish setup** (or **Skip for now**) records `setupDismissed` in `settings.json`. Nothing else is
+changed, and every choice remains editable in Settings.
+
 ## Build the executable and installer
 
 ```bash
@@ -81,7 +106,7 @@ npm run smoke     # launches the real app headlessly, checks the UI and bridge, 
 ```
 
 `npm test` needs no network, no keys and no display. `npm run smoke` starts Electron, loads the
-renderer, opens all six screens, reads the navigation, bridge surface, wake phrase and tool list,
+renderer, opens all seven screens, reads the navigation, bridge surface, wake phrase and tool list,
 prints one `SMOKE_RESULT {...}` line and exits with a non-zero code if a check fails — including a
 screen that failed to render or an uncaught error in the page.
 
@@ -151,6 +176,7 @@ desktop/
     context.cjs       builds the long-lived services
     providers.cjs     Ollama / Ollama Cloud / OpenRouter streaming + routing
     persona.cjs       Aura identity, system prompt, context window
+    setup.cjs         first-run checklist: Ollama, model, cloud key, voice
     agent.cjs         the turn loop: tool calls, results, approval hand-off, limits
     wake.cjs          wake phrase, command extraction, wake/sleep state machine
     voice.cjs         Windows System.Speech bridge (PowerShell child process)
@@ -226,8 +252,9 @@ or filesystem tool.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 75 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
-| `npm run smoke` | App loads from source and every screen is opened: dashboard, conversation, history, tools, settings and diagnostics all render (191–1970 characters each), no page error, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent. A deliberately broken view fails the run with `ok:false` and names that screen. |
+| `npm test` | 84 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, first-run checklist and model pull, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
+| `npm run smoke` | App loads from source and every screen is opened: dashboard, setup, conversation, history, tools, settings and diagnostics all render (191–1970 characters each), no page error, 12 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent. A deliberately broken view fails the run with `ok:false` and names that screen. |
+| First-run setup | `setup:status` returned live data on this PC: Ollama reachable in 27 ms with `qwen3:1.7b` and `qwen3:4b-q4_K_M` installed, the configured model present, and no cloud key. The recognizer probe returned the installed `en-US` recognizer, and the Setup screen rendered 1140 characters in the smoke run. The checklist, the pull stream and the settings flag are unit-tested. |
 | Install path | `postinstall`, `prestart` and `presmoke` all run `scripts/ensure-electron.cjs`; with the binary hidden it reports `binary missing` and `--check` exits 1, with the binary present it reports `ready` and downloads nothing. `npm start` and `npm run smoke` both still launch after the change. |
 | Packaged executable | `dist/win-unpacked/Aura T1000.exe --smoke-test` passes the same checks, so the asar build serves the UI and bridge correctly. |
 | Windows speech synthesis | 3 SAPI voices (David, Mark, Zira) become available to the renderer after the asynchronous voice list loads, and `speechSynthesis.speak()` reaches its `start` event. |
@@ -253,6 +280,12 @@ or filesystem tool.
 - **Tool calling needs a model that supports it.** Ollama tool support depends on the model and
   version; a model that ignores the definitions simply answers in text. The loop was verified with
   simulated provider streams, not with a live model choosing a tool.
+- **The model pull was tested against a simulated stream, not a real download**, because the
+  configured model was already installed on this PC. A real pull depends on Ollama's downloader and
+  the network. The voice test was not played during verification because it would make sound on this
+  PC; the Windows voice path is unchanged and the ElevenLabs path is still unverified without a key.
+- The Setup screen was rendered by the smoke test but its buttons were not clicked through. The
+  `setup:status` call and the recognizer probe behind them were exercised separately.
 - Tool activity is shown in the conversation but not written into the saved conversation file, so
   reopening a conversation shows the text and the answer, not the tool cards.
 - Tools are local-only. Research agents, scheduling, connected apps and multi-agent work are not

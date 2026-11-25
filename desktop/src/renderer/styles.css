@@ -891,6 +891,23 @@ button {
   align-items: center;
 }
 
+.progress {
+  margin-top: 10px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(140, 233, 247, 0.12);
+  overflow: hidden;
+}
+
+.progress__bar {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--cyan), rgba(140, 233, 247, 0.55));
+  transition: width 200ms ease;
+}
+
 .typing {
   display: inline-flex;
   gap: 4px;

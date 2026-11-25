@@ -29,6 +29,12 @@ export const api = {
     localModels: () => requireBridge().providers.localModels(),
     cloudModels: () => requireBridge().providers.cloudModels(),
     elevenLabsVoices: () => requireBridge().providers.elevenLabsVoices(),
+    pullModel: (model) => requireBridge().providers.pullModel(model),
+    cancelPull: (requestId) => requireBridge().providers.cancelPull(requestId),
+    onPullProgress: (handler) => requireBridge().providers.onPullProgress(handler),
+  },
+  setup: {
+    status: () => requireBridge().setup.status(),
   },
   chat: {
     send: (payload) => requireBridge().chat.send(payload),

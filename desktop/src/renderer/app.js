@@ -1,6 +1,7 @@
 import { api } from './api.js'
 import { escapeHtml, toast, providerLabel } from './ui.js'
 import { renderDashboard } from './views/dashboard.js'
+import { renderSetup } from './views/setup.js'
 import {
   renderChat,
   chatUser,
@@ -30,6 +31,7 @@ const state = {
 }
 
 const ROUTES = {
+  setup: renderSetup,
   dashboard: renderDashboard,
   chat: renderChat,
   history: renderHistory,
@@ -107,7 +109,8 @@ async function boot() {
     voiceUnsubscribe?.()
   })
 
-  navigate('dashboard')
+  // A fresh install has no working route yet, so the checklist comes first until it is dismissed.
+  navigate(state.settings?.setupDismissed === false ? 'setup' : 'dashboard')
   updateStatusBar()
   setInterval(updateStatusBar, 15_000)
 

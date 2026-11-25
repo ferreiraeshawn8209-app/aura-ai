@@ -1,3 +1,17 @@
+## 2026-11-25 (i) — Desktop first-run setup
+
+- **Problem.** A fresh install could fail on the first message: the configured Ollama model may not be pulled and
+  no cloud key or microphone is set, with no guidance in the app.
+- **Change.** New Setup screen (rail item, shown on first boot until finished or skipped) checks Ollama and whether
+  the configured model is installed, pulls it through `POST /api/pull` with progress and a stop button, points at
+  the key fields in Settings → Provider routing, runs the offline recognizer probe, and plays a voice test phrase.
+  `desktop/electron/setup.cjs` builds the checklist, `providers.pullOllamaModel` streams the pull, and
+  `setupDismissed` records that it is done.
+- **Verified.** `npm test` 84/84; `npm run smoke` `ok:true` with all seven screens and no page errors;
+  `setup:status` live on this PC (Ollama 27 ms, `qwen3:4b-q4_K_M` present, no cloud key); the recognizer probe
+  returned the installed `en-US` recognizer. The pull stream, checklist and flag are unit-tested. Not verified: a
+  real model download, the spoken test phrase, and clicking through the screen.
+
 ## 2026-11-25 (h) — Desktop smoke opens every screen; Windows CI added
 
 - **Problem.** `npm run smoke` rendered only the dashboard, so a runtime error in any other screen — including the

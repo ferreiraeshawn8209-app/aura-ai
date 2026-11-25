@@ -1,3 +1,60 @@
+## Desktop first-run setup: model pull, key pointer, recognizer and voice checks — 2026-11-25 (i)
+
+Branch `feature/desktop-app` @ `4ef147c`. Committed with this entry; nothing under `android/` or `app/` was
+touched, nothing was pushed, and no installer was built.
+
+### Task
+
+A fresh install could still fail on the first message: the configured Ollama model may not be pulled, and no
+cloud key or microphone is set. Add a first-run setup that checks Ollama, offers to pull the configured model,
+tests the recognizer and voice, and points at key entry; document it in the desktop README.
+
+### Changes
+
+- `desktop/electron/setup.cjs` (new) — `collectSetup` returns one checklist: Ollama reachability, latency and
+  installed models, whether the configured model is present, cloud-provider readiness, and the voice
+  configuration. It is read-only and never starts the recognizer, so the screen can check it on load.
+- `desktop/electron/providers.cjs` — `pullOllamaModel` streams `POST /api/pull` (NDJSON) and passes
+  `{status, completed, total}` to the caller; a stream that ends without `status: "success"` is reported as
+  incomplete rather than as success. `cloudConfig` is exported so the checklist uses the same readiness wording
+  as chat.
+- `desktop/electron/ipc.cjs` — `setup:status`, `providers:pullModel` (streams `setup:pullProgress`, one pull per
+  request id) and `providers:cancelPull`. The model string is validated and pulls are logged.
+- `desktop/electron/settings.cjs` — `setupDismissed` (default `false`, boolean-validated).
+- `desktop/electron/preload.cjs`, `desktop/src/renderer/api.js` — `providers.pullModel` / `cancelPull` /
+  `onPullProgress` and the `setup` namespace (12 bridge namespaces now).
+- `desktop/src/renderer/views/setup.js` (new) — four panels: local model with Pull/Stop/Get Ollama and a progress
+  bar, the cloud-key pointer to Settings → Provider routing, the recognizer test, and the voice test phrase;
+  Finish and Skip both set `setupDismissed`, and leaving the screen cancels an active pull.
+- `desktop/src/renderer/index.html`, `app.js`, `styles.css` — Setup rail item, `setup` route, first boot lands on
+  Setup while `setupDismissed` is false, and the progress-bar styles.
+- `desktop/test/setup.test.cjs` (new, 6 tests), `desktop/test/providers.test.cjs` (+3 pull tests), and a
+  “First run” section in `desktop/README.md`.
+
+### Checks actually run
+
+| Check | Result |
+| --- | --- |
+| `node --check` on all 17 main-process modules | clean |
+| `npm test` | 84 tests, 84 pass, 0 fail |
+| `npm run smoke` | `ok:true`, exit 0; 7 screens including setup (1140 characters), `pageErrors: []`, 12 bridge namespaces |
+| `setup:status` live | Ollama reachable in 27 ms with `qwen3:1.7b` and `qwen3:4b-q4_K_M` installed, the configured model ready, no cloud key |
+| Recognizer probe live | `{"ok":true,"recognizers":[{"culture":"en-US","description":"Microsoft Speech Recognizer 8.0 for Windows (English - US)"}],"error":""}` |
+| Model pull | Unit-tested against a simulated NDJSON stream: progress, success, an error line, an incomplete stream and an unreachable server. Not run against a real download. |
+
+The two live checks were made by temporarily adding the call to the smoke probe in `main.cjs` and then restoring
+the file with `git checkout` (verified clean); the committed probe is unchanged.
+
+### Not verified / open
+
+- No real model pull: the configured model is already installed on this PC, so the download path depends on
+  Ollama's own downloader and the network. Only the simulated stream is proven.
+- The voice test phrase was not played, because it would make sound on this PC. The Windows voice path is
+  unchanged, and ElevenLabs is still unverified without a key.
+- The Setup buttons were not clicked through. The IPC calls behind them were exercised separately and the screen
+  renders in the smoke run.
+- The recognizer list was only seen with one `en-US` recognizer.
+
 ## Desktop smoke opens every screen, and Windows CI runs the desktop checks — 2026-11-25 (h)
 
 Branch `feature/desktop-app` @ `c73cfbe` (the code commit for this task; this entry follows it on the same

@@ -11,9 +11,11 @@ const { buildMessages } = require('./persona.cjs')
 const { systemInfo, cpuPercent } = require('./diagnostics.cjs')
 const { ConfirmationRequired } = require('./tools.cjs')
 const { runTurn } = require('./agent.cjs')
+const { collectSetup } = require('./setup.cjs')
 const { WakeSession } = require('./wake.cjs')
 
 const ACTIVE_CHATS = new Map()
+const ACTIVE_PULLS = new Map()
 const SECRET_NAMES = ['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey']
 const APPROVAL_TIMEOUT_MS = 120_000
 /** Pending tool approvals, keyed `requestId:callId`; the value settles the waiting promise. */
@@ -150,6 +152,43 @@ function registerIpc(context, { getWindow }) {
     providers.listCloudModels({ settings: settings.get(), vault }),
   )
   ipcMain.handle('providers:elevenLabsVoices', async () => elevenlabs.listVoices(vault.get('elevenlabs.apiKey')))
+
+  ipcMain.handle('setup:status', async () =>
+    collectSetup({ settings: settings.get(), vault, probeOllama: providers.probeOllama }),
+  )
+  ipcMain.handle('providers:pullModel', async (event, payload) => {
+    const model = String(payload?.model ?? '').trim()
+    if (!model || model.length > 180) return { ok: false, error: 'Choose a model to pull first.' }
+    const requestId = crypto.randomUUID()
+    const controller = new AbortController()
+    ACTIVE_PULLS.set(requestId, controller)
+    const channel = senderFor(event)
+    const emit = (progress) => channel.send('setup:pullProgress', { requestId, model, ...progress })
+    emit({ status: 'starting', completed: 0, total: 0 })
+    try {
+      const result = await providers.pullOllamaModel({
+        baseUrl: settings.get().ollamaBaseUrl,
+        model,
+        signal: controller.signal,
+        onProgress: emit,
+      })
+      diagnostics.info('An Ollama model pull finished.', { model })
+      return { ok: true, requestId, ...result }
+    } catch (error) {
+      const cancelled = controller.signal.aborted
+      if (cancelled) diagnostics.info('An Ollama model pull was stopped.', { model })
+      else diagnostics.warn('An Ollama model pull failed.', { model, reason: error.message })
+      return { ok: false, cancelled, requestId, error: cancelled ? 'Stopped.' : error.message }
+    } finally {
+      ACTIVE_PULLS.delete(requestId)
+    }
+  })
+  ipcMain.handle('providers:cancelPull', (_event, requestId) => {
+    const controller = ACTIVE_PULLS.get(String(requestId ?? ''))
+    if (!controller) return { stopped: false }
+    controller.abort()
+    return { stopped: true }
+  })
 
   ipcMain.handle('chat:send', async (event, payload) => {
     const text = String(payload?.text ?? '').trim()

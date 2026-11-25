@@ -193,6 +193,60 @@ async function listOllamaModels(baseUrl) {
   return probe.models
 }
 
+/**
+ * Pulls one model through Ollama's own downloader.
+ *
+ * The reply is NDJSON: a status line per phase, then byte counts while layers download, and
+ * `status: "success"` at the end. Progress is passed to the caller so the UI can show a bar; a
+ * stream that ends without that final line is reported as incomplete rather than as success.
+ */
+async function pullOllamaModel({ baseUrl, model, onProgress = () => {}, signal, timeoutMs = 60 * 60 * 1000 }) {
+  const address = normalizeBaseUrl(baseUrl, 'http://127.0.0.1:11434')
+  const name = String(model ?? '').trim()
+  if (!name) throw new ProviderError('Choose a model to pull first.')
+  let response
+  try {
+    response = await fetch(`${address}/api/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: name, stream: true }),
+      signal: combinedSignal(timeoutMs, signal),
+    })
+  } catch (error) {
+    if (isCancellation(error, signal)) throw error
+    throw networkError(error, 'Ollama', address)
+  }
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => '')).slice(0, 300)
+    throw new ProviderError(detail || `Ollama returned ${response.status}.`, {
+      status: response.status,
+      code: response.status === 404 ? 'model_missing' : 'ollama_error',
+    })
+  }
+  let finalStatus = ''
+  await readLines(response, (line) => {
+    let payload
+    try {
+      payload = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (payload?.error) throw new ProviderError(String(payload.error).slice(0, 300), { code: 'ollama_error' })
+    if (typeof payload?.status === 'string') finalStatus = payload.status
+    onProgress({
+      status: String(payload?.status ?? ''),
+      completed: Number(payload?.completed) || 0,
+      total: Number(payload?.total) || 0,
+    })
+  })
+  if (finalStatus !== 'success') {
+    throw new ProviderError('The model pull stopped before it finished. Check Ollama and try again.', {
+      code: 'pull_incomplete',
+    })
+  }
+  return { model: name, status: 'success' }
+}
+
 function cloudConfig(settings, vault) {
   if (settings.cloudProvider === 'ollama-cloud') {
     const apiKey = vault.get('ollamaCloud.apiKey')
@@ -565,8 +619,10 @@ async function testProviders({ settings, vault, elevenLabs }) {
 module.exports = {
   ProviderError,
   chat,
+  cloudConfig,
   probeOllama,
   listOllamaModels,
+  pullOllamaModel,
   listCloudModels,
   testProviders,
   normalizeMessages,

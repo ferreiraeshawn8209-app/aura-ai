@@ -2,7 +2,15 @@
 
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { chat, probeOllama, normalizeMessages, isQwen3, ProviderError, MAX_MESSAGES } = require('../electron/providers.cjs')
+const {
+  chat,
+  probeOllama,
+  pullOllamaModel,
+  normalizeMessages,
+  isQwen3,
+  ProviderError,
+  MAX_MESSAGES,
+} = require('../electron/providers.cjs')
 
 const SETTINGS = {
   providerMode: 'auto',
@@ -357,4 +365,68 @@ test('Qwen 3 models are detected and messages are validated', () => {
   assert.throws(() => normalizeMessages([{ role: 'user', content: '   ' }]), /empty/)
   const tooMany = Array.from({ length: MAX_MESSAGES + 1 }, () => ({ role: 'user', content: 'x' }))
   assert.throws(() => normalizeMessages(tooMany), /too long/)
+})
+
+test('a model pull reports progress and resolves on success', async () => {
+  const progress = []
+  let body = null
+  await withFetch(
+    async (_url, init) => {
+      body = JSON.parse(init.body)
+      return ndjson(
+        { status: 'pulling manifest' },
+        { status: 'downloading', total: 100, completed: 40 },
+        { status: 'downloading', total: 100, completed: 100 },
+        { status: 'success' },
+      )
+    },
+    async () => {
+      const result = await pullOllamaModel({
+        baseUrl: 'http://127.0.0.1:11434',
+        model: 'qwen3:4b-q4_K_M',
+        onProgress: (entry) => progress.push(entry),
+      })
+      assert.equal(result.status, 'success')
+      assert.equal(body.model, 'qwen3:4b-q4_K_M')
+      assert.equal(body.stream, true)
+      assert.equal(progress.length, 4)
+      assert.deepEqual(progress[1], { status: 'downloading', completed: 40, total: 100 })
+    },
+  )
+})
+
+test('a pull error line is reported and an unfinished pull is not success', async () => {
+  await withFetch(
+    async () => ndjson({ error: 'pull model manifest: file does not exist' }),
+    async () => {
+      await assert.rejects(
+        () => pullOllamaModel({ baseUrl: 'http://127.0.0.1:11434', model: 'nope' }),
+        /does not exist/,
+      )
+    },
+  )
+
+  await withFetch(
+    async () => ndjson({ status: 'downloading', total: 10, completed: 3 }),
+    async () => {
+      await assert.rejects(
+        () => pullOllamaModel({ baseUrl: 'http://127.0.0.1:11434', model: 'nope' }),
+        /stopped before it finished/,
+      )
+    },
+  )
+})
+
+test('a pull against an unreachable Ollama names the address', async () => {
+  await withFetch(
+    async () => {
+      throw new TypeError('fetch failed')
+    },
+    async () => {
+      await assert.rejects(
+        () => pullOllamaModel({ baseUrl: 'http://127.0.0.1:11434', model: 'qwen3:4b-q4_K_M' }),
+        /could not reach Ollama/,
+      )
+    },
+  )
 })

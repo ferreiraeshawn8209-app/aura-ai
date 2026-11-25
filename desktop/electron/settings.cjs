@@ -27,6 +27,7 @@ const DEFAULTS = Object.freeze({
   elevenLabsSpeed: 1,
   autoSpeak: true,
   handsFreeOnStart: false,
+  setupDismissed: false,
   acknowledgement: DEFAULT_ACKNOWLEDGEMENT,
   contextMessages: 24,
   closeToTray: true,
@@ -114,7 +115,7 @@ function sanitize(input, base = DEFAULTS) {
     next.contextMessages = Math.round(clampNumber(input.contextMessages, 4, 60, next.contextMessages))
   }
 
-  for (const key of ['autoSpeak', 'handsFreeOnStart', 'closeToTray', 'launchAtLogin']) {
+  for (const key of ['autoSpeak', 'handsFreeOnStart', 'setupDismissed', 'closeToTray', 'launchAtLogin']) {
     if (input[key] === undefined) continue
     if (typeof input[key] !== 'boolean') errors.push(`${key} must be true or false.`)
     else next[key] = input[key]

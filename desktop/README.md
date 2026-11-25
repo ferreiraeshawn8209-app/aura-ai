@@ -1,0 +1,197 @@
+# Aura T1000 — Windows desktop application
+
+A native-feeling Windows desktop client for the Aura/T1000 assistant. It is a separate application
+from the Android app and the Next.js web app: it reuses their AI endpoints, voice identity and
+policies, but it runs as its own Electron program with its own local data folder.
+
+- Dark, responsive interface with Overview, Conversation, History, Tools, Settings and Diagnostics.
+- Local-first AI: Ollama on this PC answers first; a configured cloud provider takes over only when
+  local is unreachable or fails before producing any text.
+- Voice in and out: Windows speech recognition (offline), Windows speech synthesis, and optional
+  ElevenLabs speech.
+- Wake phrase **“yo, yo, yo”**, spoken acknowledgement **“I'll be back”**, both unchanged from the
+  existing Aura identity.
+- Encrypted credential vault (Windows DPAPI), no keys in source, no keys in the renderer.
+- Confirmation before every consequential action (destructive, financial, external, or writes).
+
+## Requirements
+
+| Requirement | Notes |
+| --- | --- |
+| Windows 10 or 11, x64 | Developed and tested on Windows 11. |
+| Node.js 20+ and npm | Only needed to build or run from source. |
+| Ollama (optional) | Local model server. Default `http://127.0.0.1:11434`, model `qwen3:4b-q4_K_M`. |
+| OpenRouter or Ollama Cloud key (optional) | Only needed for the cloud route. |
+| ElevenLabs key (optional) | Only needed for ElevenLabs speech. |
+| Windows speech recognizer | Ships with Windows. `en-US` is installed by default; other languages need the matching Windows speech pack. |
+
+## Run from source
+
+```bash
+cd desktop
+npm install
+npm start
+```
+
+## Build the executable and installer
+
+```bash
+cd desktop
+npm run dist
+```
+
+Output: `desktop/dist/Aura-T1000-Setup-1.0.0.exe` (NSIS installer, per-user, lets you choose the
+install folder and creates Start Menu and desktop shortcuts). `npm run pack` produces an unpacked
+build under `desktop/dist/win-unpacked/` without an installer.
+
+The installer is **not code-signed**, so Windows SmartScreen will warn on first run. Signing needs a
+certificate that is not part of this repository.
+
+## Tests
+
+```bash
+cd desktop
+npm test          # unit tests for routing, wake logic, vault, storage, tools, redaction
+npm run smoke     # launches the real app headlessly, checks the UI and bridge, then exits
+```
+
+`npm test` needs no network, no keys and no display. `npm run smoke` starts Electron, loads the
+renderer, reads the navigation, bridge surface, wake phrase and tool list, prints one
+`SMOKE_RESULT {...}` line and exits with a non-zero code if a check fails.
+
+## Configuration
+
+Open **Settings** in the app. Everything below is stored in the app's own data folder.
+
+**Routing**
+
+| Setting | Meaning |
+| --- | --- |
+| Mode | `Automatic` (local first, cloud fallback), `Local Ollama only`, `Cloud only`. |
+| Ollama address | Default `http://127.0.0.1:11434`. Only `http`/`https` is accepted. |
+| Local model | Any installed Ollama model. `Detect` lists what Ollama has. |
+| Cloud provider | `OpenRouter` or `Ollama Cloud`. |
+| Cloud model | `Load` lists models for the selected provider. |
+| API keys | Stored encrypted. `Save` and `Clear` per key. |
+
+**Voice**
+
+| Setting | Meaning |
+| --- | --- |
+| Spoken replies | `Windows voice` (offline), `ElevenLabs`, or `Off`. |
+| Windows voice | Any installed Windows voice, or the system default. |
+| Speaking rate / pitch | 0.5–2.0. |
+| ElevenLabs voice | Chosen from your account after the key is saved. |
+| ElevenLabs speed | 0.7–1.2, the same limit as the web app. |
+| Recognizer language | Which Windows recognizer to use. Falls back to the first installed one. |
+| Acknowledgement | Default “I'll be back”. Reset restores it. |
+| Speak every reply | Off means Aura only speaks when you press Speak. |
+| Start hands-free with the app | Starts the recognizer when Aura launches. |
+
+**Behaviour**
+
+- Keep Aura in the tray when the window is closed (quit from the tray menu).
+- Start with Windows (hidden in the tray).
+- Conversation context: how many recent messages are sent to the model. Older messages stay in
+  history but are not transmitted.
+
+### Where the data lives
+
+`%APPDATA%\Aura T1000\` (Electron `userData`):
+
+```
+settings.json                    validated settings
+secrets.bin                      DPAPI-encrypted API keys (base64 blob)
+data\conversations\<id>.json     one file per conversation
+data\notes.json                  notes created by the notes tool
+logs\aura-desktop.log            redacted log, rotated at 2 MB
+logs\aura-diagnostics-*.txt      exported diagnostics
+```
+
+Nothing is written into the repository, and Aura does not scan your documents.
+
+## Architecture
+
+```
+desktop/
+  electron/
+    main.cjs          window, tray, aura:// protocol, permissions, smoke test
+    preload.cjs       the only renderer API surface (contextBridge)
+    ipc.cjs           validated IPC handlers, chat streaming, TTS selection
+    context.cjs       builds the long-lived services
+    providers.cjs     Ollama / Ollama Cloud / OpenRouter streaming + routing
+    persona.cjs       Aura identity, system prompt, context window
+    wake.cjs          wake phrase, command extraction, wake/sleep state machine
+    voice.cjs         Windows System.Speech bridge (PowerShell child process)
+    elevenlabs.cjs    speech synthesis matching the web route
+    tools.cjs         explicit tool registry with risk levels
+    conversations.cjs per-file conversation store with atomic writes
+    settings.cjs      defaults and validation
+    secrets.cjs       DPAPI vault
+    diagnostics.cjs   redaction, ring buffer, log file, system info
+    atomic.cjs        atomic JSON write / tolerant read
+  scripts/
+    speech-bridge.ps1 Windows speech recognizer helper
+  src/renderer/       index.html, styles.css, app.js, api.js, ui.js, views/
+  test/               node:test unit tests
+```
+
+**Process split.** The renderer has `nodeIntegration: false`, `contextIsolation: true` and
+`sandbox: true`. It reaches the main process only through `window.aura` in `preload.cjs`. All
+network calls, file writes and credential reads happen in the main process.
+
+**Protocol.** The UI is served from a private `aura://app/` scheme (registered as standard and
+secure) rather than `file://`, so ES modules load and a strict Content-Security-Policy applies:
+`default-src 'self'`, `connect-src 'none'`, no inline script, no remote content. The handler refuses
+any path outside `src/renderer/`.
+
+**Routing.** `auto` probes `GET /api/tags` with a 2.5 s timeout. If local answers, the turn is sent
+to Ollama with `think: false` for Qwen 3 models. If local is unreachable, or fails before any text
+was emitted, the configured cloud provider runs instead. Once text has been emitted the request is
+never retried elsewhere, so an answer cannot appear twice. Cancelling aborts the request with an
+`AbortController` and the reply is not saved.
+
+**Voice.** Recognition runs in a PowerShell child process using `System.Speech`
+(`SpeechRecognitionEngine`), which is offline and part of Windows. It emits one JSON object per line
+(`ready`, `final`, `silence`, `error`). Chromium's Web Speech API was rejected because it needs a
+cloud service and is unreliable inside Electron. The wake/sleep decision is made in the main process
+(`wake.cjs`), so there is one implementation. While Aura speaks, the recognizer is stopped so Aura
+cannot hear itself, then resumed.
+
+**Speech output.** `tts:speak` returns either an MP3 (ElevenLabs) or a request for the renderer to
+use the Windows voice. If ElevenLabs is selected but no key or voice is configured, or the call
+fails, Aura falls back to the Windows voice and says why.
+
+**Tools.** A fixed registry; there is no shell, no arbitrary file access and no credential access.
+Each tool declares a risk: `low` (read-only) runs directly, everything else requires
+`confirmed: true`, and the UI shows what will run before it does.
+
+## Security notes
+
+- Keys are encrypted with Electron `safeStorage` (DPAPI on Windows) into one blob. If Windows
+  encryption is unavailable, saving is refused rather than falling back to plain text.
+- The renderer receives only key **names** and whether each is configured, never values.
+- Logs pass through a redaction filter for `sk-…`, `ghp_…`, `github_pat_…`, `xi-api-key`, bearer
+  headers and `api_key`/`token`/`password`/`secret` assignments before they are stored or written.
+- The window denies all device/browser permissions; nothing in the renderer needs one.
+- External links are opened by the main process and only `https://` is accepted.
+- Deleting a conversation, running a write/destructive/financial/external tool, or sending a message
+  to a cloud provider is always an explicit, visible action.
+
+## Known limitations
+
+- **Cloud chat and ElevenLabs were implemented but not exercised end-to-end**, because no
+  OpenRouter, Ollama Cloud or ElevenLabs credentials were available during development. Their
+  request/response handling is unit-tested with simulated streams; the real services were not
+  contacted.
+- **Microphone recognition cannot be automated.** The recognizer probe and the wake/sleep logic are
+  tested, but actual acoustic recognition needs a person to speak. If Windows has no recognizer for
+  the chosen language, Aura reports it instead of silently failing.
+- The Windows recognizer returns final results only, so there are no live partial transcripts.
+- Speech recognition accuracy depends on the Windows speech pack and the microphone.
+- The installer is unsigned, so SmartScreen warns. No auto-update channel is configured.
+- There is no global daily request counter on the desktop side; the Android app's counter is
+  unchanged and unaffected.
+- Tools are local-only. Research agents, scheduling, connected apps and multi-agent work are not
+  implemented; the registry and IPC layer are the extension points for them, and any future
+  financial, external or destructive tool must go through the same confirmation gate.

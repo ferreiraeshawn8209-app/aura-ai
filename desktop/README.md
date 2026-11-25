@@ -33,6 +33,29 @@ npm install
 npm start
 ```
 
+Those three commands are all that a fresh clone needs. `npm install` also downloads the Electron
+binary (about 150 MB, once) through Electron's own `postinstall` hook. If install scripts are
+disabled — npm's `ignore-scripts`, a security wrapper around npm, or a corporate policy — that hook
+is skipped and `electron .` would otherwise fail with "Electron failed to install correctly" until
+the binary is fetched by hand. `scripts/ensure-electron.cjs` closes that gap: it runs after
+`npm install` and before `npm start` and `npm run smoke`, checks that
+`node_modules/electron/path.txt` and the executable it names both exist, and only when they do not
+it runs Electron's installer to download and unpack the binary. On a healthy install it prints one
+`[electron] ready (...)` line and does nothing else.
+
+To fetch or repair the binary explicitly:
+
+```bash
+node scripts/ensure-electron.cjs           # download only if missing
+node scripts/ensure-electron.cjs --check   # report status, download nothing (exit 1 if missing)
+node scripts/ensure-electron.cjs --force   # re-unpack, ignoring the current path.txt
+```
+
+On a slow or proxied network set `ELECTRON_MIRROR` before the command, for example
+`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`; it is passed straight to Electron's
+installer. If a download fails the command exits non-zero, says so, and leaves the rest of the
+project untouched.
+
 ## Build the executable and installer
 
 ```bash
@@ -132,6 +155,7 @@ desktop/
     atomic.cjs        atomic JSON write / tolerant read
   scripts/
     speech-bridge.ps1 Windows speech recognizer helper
+    ensure-electron.cjs  downloads Electron's binary if npm skipped its postinstall
   src/renderer/       index.html, styles.css, app.js, api.js, ui.js, views/
   test/               node:test unit tests
 ```
@@ -184,6 +208,7 @@ Each tool declares a risk: `low` (read-only) runs directly, everything else requ
 | --- | --- |
 | `npm test` | 58 tests, 0 failures (routing, fallback, no-retry-after-text, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
 | `npm run smoke` | App loads from source: 6 screens, 11 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent, 1063 characters rendered. |
+| Install path | `postinstall`, `prestart` and `presmoke` all run `scripts/ensure-electron.cjs`; with the binary hidden it reports `binary missing` and `--check` exits 1, with the binary present it reports `ready` and downloads nothing. `npm start` and `npm run smoke` both still launch after the change. |
 | Packaged executable | `dist/win-unpacked/Aura T1000.exe --smoke-test` passes the same checks, so the asar build serves the UI and bridge correctly. |
 | Windows speech synthesis | 3 SAPI voices (David, Mark, Zira) become available to the renderer after the asynchronous voice list loads, and `speechSynthesis.speak()` reaches its `start` event. |
 | Installer | `npm run dist` produced `dist/Aura-T1000-Setup-1.0.0.exe`, 121,849,945 bytes, unsigned. |

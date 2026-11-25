@@ -139,18 +139,13 @@ function createTray() {
     ]),
   )
   tray.on('click', () => showWindow())
-  tray.on('double-click', () => showWindow())
 }
 
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
 }
 
 /** Serves the bundled UI from disk; anything outside the renderer folder is refused. */

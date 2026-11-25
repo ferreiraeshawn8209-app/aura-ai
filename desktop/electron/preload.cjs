@@ -23,8 +23,6 @@ contextBridge.exposeInMainWorld('aura', {
     openDataFolder: () => invoke('app:openDataFolder'),
     openLogs: () => invoke('app:openLogs'),
     openExternal: (url) => invoke('app:openExternal', url),
-    hide: () => invoke('app:hide'),
-    quit: () => invoke('app:quit'),
   },
   settings: {
     get: () => invoke('settings:get'),
@@ -37,7 +35,6 @@ contextBridge.exposeInMainWorld('aura', {
     clear: (name) => invoke('secrets:clear', name),
   },
   providers: {
-    test: () => invoke('providers:test'),
     localModels: () => invoke('providers:localModels'),
     cloudModels: () => invoke('providers:cloudModels'),
     elevenLabsVoices: () => invoke('providers:elevenLabsVoices'),
@@ -50,7 +47,6 @@ contextBridge.exposeInMainWorld('aura', {
   conversations: {
     list: () => invoke('conversations:list'),
     get: (id) => invoke('conversations:get', id),
-    create: () => invoke('conversations:create'),
     rename: (id, title) => invoke('conversations:rename', { id, title }),
     remove: (id) => invoke('conversations:delete', { id, confirmed: true }),
     search: (query) => invoke('conversations:search', query),
@@ -59,7 +55,6 @@ contextBridge.exposeInMainWorld('aura', {
     probe: () => invoke('voice:probe'),
     start: (culture) => invoke('voice:start', { culture }),
     stop: () => invoke('voice:stop'),
-    status: () => invoke('voice:status'),
     onEvent: subscribe('voice:event'),
   },
   tts: {

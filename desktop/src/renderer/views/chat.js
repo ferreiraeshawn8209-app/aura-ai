@@ -175,7 +175,7 @@ export function renderChat(container, ctx) {
   load().then(() => {
     if (state.chat.streaming) {
       // Returning to the chat mid-answer: show what has arrived so far.
-      chatStarted({ conversationId: state.conversationId })
+      chatStarted()
       if (state.chat.buffer) chatDelta(state.chat.buffer)
     }
     input.focus()

@@ -109,9 +109,7 @@ export function renderTools(container, ctx) {
 
   const load = async () => {
     try {
-      const tools = await api.tools.list()
-      ctx.state.tools = tools
-      render(tools)
+      render(await api.tools.list())
     } catch (error) {
       grid.innerHTML = `<p class="small">${escapeHtml(error.message)}</p>`
     }

@@ -165,4 +165,4 @@ async function cpuPercent(sampleMs = 250) {
   return Math.max(0, Math.min(100, Math.round((1 - idle / total) * 100)))
 }
 
-module.exports = { Diagnostics, redact, systemInfo, cpuPercent, SECRET_PATTERNS }
+module.exports = { Diagnostics, redact, systemInfo, cpuPercent }

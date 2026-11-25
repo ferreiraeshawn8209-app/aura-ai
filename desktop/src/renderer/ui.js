@@ -151,13 +151,6 @@ export function formatTime(timestamp) {
   return new Date(Number(timestamp) || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-export function formatBytes(bytes) {
-  const value = Number(bytes) || 0
-  if (value < 1024) return `${value} B`
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
-  return `${(value / 1024 / 1024).toFixed(1)} MB`
-}
-
 export function debounce(fn, waitMs = 400) {
   let timer = null
   return (...args) => {

@@ -8,7 +8,6 @@ const { ensureDir, readJson, writeJsonAtomic } = require('./atomic.cjs')
 const ID_PATTERN = /^[a-z0-9-]{8,64}$/i
 const MAX_MESSAGES = 400
 const MAX_CONTENT = 120_000
-const MAX_TITLE = 80
 
 function titleFrom(text) {
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -36,7 +35,7 @@ class ConversationStore {
     return path.join(this.dir, `${id}.json`)
   }
 
-  load(id) {
+  get(id) {
     const value = readJson(this.fileFor(id), null, this.fsModule)
     if (!value || typeof value !== 'object' || !Array.isArray(value.messages)) {
       throw new Error('That conversation could not be read.')
@@ -59,10 +58,6 @@ class ConversationStore {
       messages: [],
     }
     return this.save(conversation)
-  }
-
-  get(id) {
-    return this.load(id)
   }
 
   list() {
@@ -92,7 +87,7 @@ class ConversationStore {
   }
 
   append(id, message) {
-    const conversation = this.load(id)
+    const conversation = this.get(id)
     const role = message?.role
     if (!['user', 'assistant', 'system'].includes(role)) throw new Error('That message role is not valid.')
     if (typeof message.content !== 'string' || !message.content.trim()) throw new Error('The message is empty.')
@@ -117,8 +112,8 @@ class ConversationStore {
   }
 
   rename(id, title) {
-    const conversation = this.load(id)
-    conversation.title = titleFrom(title).slice(0, MAX_TITLE)
+    const conversation = this.get(id)
+    conversation.title = titleFrom(title)
     conversation.updatedAt = this.now()
     return this.save(conversation)
   }
@@ -134,7 +129,7 @@ class ConversationStore {
     return this.list().filter((summary) => {
       if (summary.title.toLowerCase().includes(needle)) return true
       try {
-        return this.load(summary.id).messages.some((message) =>
+        return this.get(summary.id).messages.some((message) =>
           String(message.content ?? '').toLowerCase().includes(needle),
         )
       } catch {
@@ -144,4 +139,4 @@ class ConversationStore {
   }
 }
 
-module.exports = { ConversationStore, titleFrom, ID_PATTERN }
+module.exports = { ConversationStore, titleFrom }

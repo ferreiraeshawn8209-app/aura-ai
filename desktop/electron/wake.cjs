@@ -90,9 +90,7 @@ class WakeSession {
 }
 
 module.exports = {
-  WAKE_TOKEN,
   WAKE_PHRASE,
-  SLEEP_PHRASE,
   matchesWakePhrase,
   commandAfterWake,
   isSleepCommand,

@@ -3,6 +3,25 @@ import { debounce, escapeHtml, toast } from '../ui.js'
 
 const CULTURES = ['en-US', 'en-GB', 'en-AU', 'de-DE', 'fr-FR', 'es-ES', 'it-IT', 'nl-NL', 'pt-BR', 'pl-PL']
 
+/** Credential name → the input it is typed into. */
+const KEY_INPUTS = {
+  'openrouter.apiKey': 'key-openrouter',
+  'ollamaCloud.apiKey': 'key-ollama-cloud',
+  'elevenlabs.apiKey': 'key-elevenlabs',
+}
+
+/** Replaces a select's options, keeping the current choice selected. */
+function fillSelect(select, placeholder, items, selected) {
+  select.innerHTML =
+    `<option value="">${escapeHtml(placeholder)}</option>` +
+    items
+      .map(
+        (item) =>
+          `<option value="${escapeHtml(item.value)}" ${item.value === selected ? 'selected' : ''}>${escapeHtml(item.label)}</option>`,
+      )
+      .join('')
+}
+
 function toggleMarkup(id, label, checked, hint) {
   return `
     <label class="switch" for="${id}">
@@ -227,12 +246,8 @@ export function renderSettings(container, ctx) {
     </div>
   `
 
-  const save = async (patch) => {
-    const result = await ctx.saveSettings(patch)
-    return result
-  }
-
-  const saveDebounced = debounce((patch) => save(patch), 500)
+  const save = (patch) => ctx.saveSettings(patch)
+  const saveDebounced = debounce(save, 500)
 
   const bind = (id, event, handler) => {
     const node = container.querySelector(`#${id}`)
@@ -307,7 +322,8 @@ export function renderSettings(container, ctx) {
   container.querySelectorAll('[data-save-key]').forEach((button) => {
     button.addEventListener('click', async () => {
       const name = button.dataset.saveKey
-      const input = container.querySelector(`#key-${name.split('.')[0] === 'ollamaCloud' ? 'ollama-cloud' : name.split('.')[0] === 'elevenlabs' ? 'elevenlabs' : 'openrouter'}`)
+      const inputId = KEY_INPUTS[name]
+      const input = inputId ? container.querySelector(`#${inputId}`) : null
       const value = input?.value?.trim() ?? ''
       if (!value) {
         toast('Enter the key first.', 'warn')
@@ -392,16 +408,12 @@ export function renderSettings(container, ctx) {
   const voiceSelect = container.querySelector('#set-system-voice')
   const fillSystemVoices = () => {
     if (typeof speechSynthesis === 'undefined') return
-    const voices = speechSynthesis.getVoices()
-    const current = ctx.state.settings?.systemVoiceName ?? ''
-    voiceSelect.innerHTML =
-      '<option value="">System default</option>' +
-      voices
-        .map(
-          (voice) =>
-            `<option value="${escapeHtml(voice.name)}" ${voice.name === current ? 'selected' : ''}>${escapeHtml(voice.name)} (${escapeHtml(voice.lang)})</option>`,
-        )
-        .join('')
+    fillSelect(
+      voiceSelect,
+      'System default',
+      speechSynthesis.getVoices().map((voice) => ({ value: voice.name, label: `${voice.name} (${voice.lang})` })),
+      ctx.state.settings?.systemVoiceName ?? '',
+    )
   }
   fillSystemVoices()
   if (typeof speechSynthesis !== 'undefined') speechSynthesis.onvoiceschanged = fillSystemVoices
@@ -411,16 +423,15 @@ export function renderSettings(container, ctx) {
     button.disabled = true
     try {
       const voices = await api.providers.elevenLabsVoices()
-      const select = container.querySelector('#set-eleven-voice')
-      const current = ctx.state.settings?.elevenLabsVoiceId ?? ''
-      select.innerHTML =
-        '<option value="">Choose a voice</option>' +
-        voices
-          .map(
-            (voice) =>
-              `<option value="${escapeHtml(voice.id)}" ${voice.id === current ? 'selected' : ''}>${escapeHtml(voice.name)}${voice.category ? ` · ${escapeHtml(voice.category)}` : ''}</option>`,
-          )
-          .join('')
+      fillSelect(
+        container.querySelector('#set-eleven-voice'),
+        'Choose a voice',
+        voices.map((voice) => ({
+          value: voice.id,
+          label: voice.category ? `${voice.name} · ${voice.category}` : voice.name,
+        })),
+        ctx.state.settings?.elevenLabsVoiceId ?? '',
+      )
       toast(voices.length ? `${voices.length} voice(s) loaded.` : 'No voices were returned.', voices.length ? 'ok' : 'warn')
     } catch (error) {
       toast(error.message, 'bad')

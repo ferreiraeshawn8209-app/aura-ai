@@ -11,9 +11,7 @@ const state = {
   settings: null,
   info: null,
   secrets: null,
-  tools: [],
   conversations: [],
-  providers: null,
   view: 'dashboard',
   conversationId: null,
   chat: { streaming: false, requestId: null, route: null, buffer: '' },
@@ -37,7 +35,6 @@ let audioPlayer = null
 
 const ctx = {
   state,
-  api,
   navigate,
   refreshConversations,
   openConversation,
@@ -50,11 +47,6 @@ const ctx = {
   toggleHandsFree,
   saveSettings,
   refreshSecrets,
-  refreshTools,
-  refreshProviders,
-  updateStatusBar,
-  toast,
-  providerLabel,
 }
 
 /* ---------------------------------------------------------------- boot ------ */
@@ -67,14 +59,13 @@ async function boot() {
   }
 
   try {
-    const [settings, info, secrets, tools, conversations] = await Promise.all([
+    const [settings, info, secrets, conversations] = await Promise.all([
       api.settings.get(),
       api.app.info(),
       api.secrets.status(),
-      api.tools.list(),
       api.conversations.list(),
     ])
-    Object.assign(state, { settings, info, secrets, tools, conversations })
+    Object.assign(state, { settings, info, secrets, conversations })
   } catch (error) {
     toast(`Aura could not load its settings: ${error.message}`, 'bad', 9000)
   }
@@ -148,20 +139,19 @@ async function refreshConversations() {
   return state.conversations
 }
 
-function newConversation() {
-  state.conversationId = null
+function resetChat() {
   state.chat = { streaming: false, requestId: null, route: null, buffer: '' }
-  if (state.view !== 'chat') navigate('chat')
-  else {
-    chatReset()
-    navigate('chat')
-  }
 }
 
-async function openConversation(id) {
+function newConversation() {
+  state.conversationId = null
+  resetChat()
+  navigate('chat')
+}
+
+function openConversation(id) {
   state.conversationId = id
-  if (state.view !== 'chat') navigate('chat')
-  else navigate('chat')
+  navigate('chat')
 }
 
 async function sendMessage(text) {
@@ -173,9 +163,8 @@ async function sendMessage(text) {
   }
   if (state.view !== 'chat') navigate('chat')
   chatUser(message)
+  resetChat()
   state.chat.streaming = true
-  state.chat.buffer = ''
-  state.chat.route = null
   updateBusyUi()
 
   let result
@@ -189,26 +178,24 @@ async function sendMessage(text) {
   updateBusyUi()
 
   if (!result?.ok) {
-    const messageText = result?.cancelled ? 'Stopped.' : result?.error || 'The request failed.'
-    chatError(messageText)
-    if (!result?.cancelled) toast(messageText, 'bad', 7000)
+    // A request that reached the provider already reported itself through a chat:event, so only
+    // rejections decided before streaming (empty message, full conversation) are shown here.
+    if (!result?.requestId) chatError(result?.error || 'The request failed.')
     return
   }
 
   state.conversationId = result.conversationId
-  state.chat.route = { provider: result.provider, model: result.model }
+  state.chat.route = { provider: result.provider, model: result.model, fellBack: result.fellBack }
   await refreshConversations()
   updateStatusBar()
   if (state.settings?.autoSpeak && result.text) speak(result.text)
 }
 
 async function stopStreaming() {
-  if (!state.chat.streaming) return
   const requestId = state.chat.requestId
-  if (requestId) await api.chat.stop(requestId)
-  state.chat.streaming = false
-  updateBusyUi()
-  chatError('Stopped.')
+  if (!state.chat.streaming || !requestId) return
+  // The cancelled event closes the reply; nothing is drawn here so "Stopped." appears once.
+  await api.chat.stop(requestId)
 }
 
 function handleChatEvent(event) {
@@ -218,7 +205,7 @@ function handleChatEvent(event) {
       state.chat.requestId = event.requestId
       state.chat.streaming = true
       state.chat.buffer = ''
-      chatStarted(event)
+      chatStarted()
       updateBusyUi()
       break
     case 'delta':
@@ -512,16 +499,6 @@ async function saveSettings(patch) {
 async function refreshSecrets() {
   state.secrets = await api.secrets.status()
   return state.secrets
-}
-
-async function refreshTools() {
-  state.tools = await api.tools.list()
-  return state.tools
-}
-
-async function refreshProviders() {
-  state.providers = await api.providers.test()
-  return state.providers
 }
 
 /* -------------------------------------------------------------- status ------ */

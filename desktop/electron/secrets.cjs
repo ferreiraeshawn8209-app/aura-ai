@@ -67,8 +67,7 @@ class SecretVault {
   writeAll(values) {
     this.requireAvailable()
     ensureDir(path.dirname(this.filePath), this.fsModule)
-    const payload = Buffer.from(JSON.stringify(values), 'utf8')
-    const encrypted = this.safeStorage.encryptString(payload.toString('utf8'))
+    const encrypted = this.safeStorage.encryptString(JSON.stringify(values))
     this.fsModule.writeFileSync(this.filePath, Buffer.from(encrypted).toString('base64'), {
       encoding: 'utf8',
       mode: 0o600,

@@ -1,6 +1,8 @@
 'use strict'
 
 const crypto = require('node:crypto')
+const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { shell } = require('electron')
 const elevenlabs = require('./elevenlabs.cjs')
@@ -11,6 +13,7 @@ const { ConfirmationRequired } = require('./tools.cjs')
 const { WakeSession } = require('./wake.cjs')
 
 const ACTIVE_CHATS = new Map()
+const SECRET_NAMES = ['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey']
 let wakeSession = null
 
 function senderFor(event) {
@@ -60,15 +63,6 @@ function registerIpc(context, { getWindow }) {
     await shell.openExternal(value)
     return { opened: true }
   })
-  ipcMain.handle('app:hide', () => {
-    getWindow()?.hide()
-    return { hidden: true }
-  })
-  ipcMain.handle('app:quit', () => {
-    context.app.quit()
-    return { quitting: true }
-  })
-
   ipcMain.handle('settings:get', () => settings.get())
   ipcMain.handle('settings:update', (_event, patch) => {
     const result = settings.update(patch)
@@ -98,29 +92,18 @@ function registerIpc(context, { getWindow }) {
   ipcMain.handle('secrets:set', (_event, payload) => {
     const name = String(payload?.name ?? '')
     const value = String(payload?.value ?? '')
-    if (!['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey'].includes(name)) {
-      throw new Error('That credential is not recognised.')
-    }
+    if (!SECRET_NAMES.includes(name)) throw new Error('That credential is not recognised.')
     const stored = vault.set(name, value)
     diagnostics.info('A credential was saved.', { name })
     return stored
   })
   ipcMain.handle('secrets:clear', (_event, name) => {
-    if (!['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey'].includes(String(name ?? ''))) {
-      throw new Error('That credential is not recognised.')
-    }
+    if (!SECRET_NAMES.includes(String(name ?? ''))) throw new Error('That credential is not recognised.')
     const result = vault.remove(String(name))
     diagnostics.info('A credential was removed.', { name })
     return result
   })
 
-  ipcMain.handle('providers:test', async () =>
-    providers.testProviders({
-      settings: settings.get(),
-      vault,
-      elevenLabs: { configured: vault.has('elevenlabs.apiKey') },
-    }),
-  )
   ipcMain.handle('providers:localModels', async () => providers.listOllamaModels(settings.get().ollamaBaseUrl))
   ipcMain.handle('providers:cloudModels', async () =>
     providers.listCloudModels({ settings: settings.get(), vault }),
@@ -180,6 +163,8 @@ function registerIpc(context, { getWindow }) {
         fellBack: result.fellBack,
         routeReason: result.routeReason,
         title: saved.title,
+        // The streamed text is raw; the renderer formats it once the turn is complete.
+        text: result.text,
       })
       return {
         ok: true,
@@ -212,7 +197,6 @@ function registerIpc(context, { getWindow }) {
 
   ipcMain.handle('conversations:list', () => conversations.list())
   ipcMain.handle('conversations:get', (_event, id) => conversations.get(String(id ?? '')))
-  ipcMain.handle('conversations:create', () => conversations.create())
   ipcMain.handle('conversations:rename', (_event, payload) =>
     conversations.rename(String(payload?.id ?? ''), String(payload?.title ?? '')),
   )
@@ -264,7 +248,6 @@ function registerIpc(context, { getWindow }) {
     diagnostics.info('Speech recognition stopped.', { stopped: result.stopped })
     return result
   })
-  ipcMain.handle('voice:status', () => ({ running: speech.running }))
 
   ipcMain.handle('tts:speak', async (_event, payload) => {
     const text = String(payload?.text ?? '').trim()
@@ -324,7 +307,6 @@ function registerIpc(context, { getWindow }) {
     file: diagnostics.readLogFile(200),
   }))
   ipcMain.handle('diagnostics:export', async () => {
-    const fs = require('node:fs')
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const target = path.join(context.logDir, `aura-diagnostics-${stamp}.txt`)
     const header = [
@@ -332,7 +314,7 @@ function registerIpc(context, { getWindow }) {
       `Exported: ${new Date().toISOString()}`,
       `App: ${context.app.getVersion()}`,
       `Electron: ${process.versions.electron}  Node: ${process.versions.node}  Chrome: ${process.versions.chrome}`,
-      `Platform: ${process.platform} ${process.arch}  OS: ${require('node:os').release()}`,
+      `Platform: ${process.platform} ${process.arch}  OS: ${os.release()}`,
       '',
     ].join('\n')
     fs.mkdirSync(context.logDir, { recursive: true })
@@ -341,8 +323,6 @@ function registerIpc(context, { getWindow }) {
     diagnostics.info('Diagnostics were exported.', { file: path.basename(target) })
     return { path: target }
   })
-
-  return { info }
 }
 
 module.exports = { registerIpc }

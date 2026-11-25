@@ -14,8 +14,6 @@ export const api = {
     openDataFolder: () => requireBridge().app.openDataFolder(),
     openLogs: () => requireBridge().app.openLogs(),
     openExternal: (url) => requireBridge().app.openExternal(url),
-    hide: () => requireBridge().app.hide(),
-    quit: () => requireBridge().app.quit(),
   },
   settings: {
     get: () => requireBridge().settings.get(),
@@ -28,7 +26,6 @@ export const api = {
     clear: (name) => requireBridge().secrets.clear(name),
   },
   providers: {
-    test: () => requireBridge().providers.test(),
     localModels: () => requireBridge().providers.localModels(),
     cloudModels: () => requireBridge().providers.cloudModels(),
     elevenLabsVoices: () => requireBridge().providers.elevenLabsVoices(),
@@ -41,7 +38,6 @@ export const api = {
   conversations: {
     list: () => requireBridge().conversations.list(),
     get: (id) => requireBridge().conversations.get(id),
-    create: () => requireBridge().conversations.create(),
     rename: (id, title) => requireBridge().conversations.rename(id, title),
     remove: (id) => requireBridge().conversations.remove(id),
     search: (query) => requireBridge().conversations.search(query),
@@ -50,7 +46,6 @@ export const api = {
     probe: () => requireBridge().voice.probe(),
     start: (culture) => requireBridge().voice.start(culture),
     stop: () => requireBridge().voice.stop(),
-    status: () => requireBridge().voice.status(),
     onEvent: (handler) => requireBridge().voice.onEvent(handler),
   },
   tts: {

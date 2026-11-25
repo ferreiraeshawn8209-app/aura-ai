@@ -100,8 +100,7 @@ function sanitize(input, base = DEFAULTS) {
     else next.elevenLabsVoiceId = id
   }
   if (input.acknowledgement !== undefined) {
-    const acknowledgement = cleanString(input.acknowledgement, 160, DEFAULT_ACKNOWLEDGEMENT)
-    next.acknowledgement = acknowledgement || DEFAULT_ACKNOWLEDGEMENT
+    next.acknowledgement = cleanString(input.acknowledgement, 160, DEFAULT_ACKNOWLEDGEMENT)
   }
   if (input.wakeCulture !== undefined) {
     const culture = cleanString(input.wakeCulture, 20, next.wakeCulture)
@@ -152,9 +151,6 @@ module.exports = {
   DEFAULTS,
   WAKE_PHRASE,
   DEFAULT_ACKNOWLEDGEMENT,
-  PROVIDER_MODES,
-  CLOUD_PROVIDERS,
-  VOICE_OUTPUTS,
   sanitize,
   normalizeBaseUrl,
   SettingsStore,

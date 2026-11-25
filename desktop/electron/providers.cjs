@@ -43,17 +43,16 @@ function normalizeMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) throw new ProviderError('There is nothing to send yet.')
   if (messages.length > 60) throw new ProviderError('This conversation is too long to send. Start a new one.')
   let total = 0
-  return messages.map((message) => {
+  const normalized = messages.map((message) => {
     const role = message?.role
     if (!['system', 'user', 'assistant'].includes(role)) throw new ProviderError('That message role is not valid.')
     if (typeof message.content !== 'string' || !message.content.trim()) throw new ProviderError('The message is empty.')
     const content = message.content.slice(0, 24_000)
     total += content.length
     return { role, content }
-  }).map((message, index, all) => {
-    if (index === all.length - 1 && total > 120_000) throw new ProviderError('This conversation is too large to send.')
-    return message
   })
+  if (total > 120_000) throw new ProviderError('This conversation is too large to send.')
+  return normalized
 }
 
 /** Reads a streaming body line by line; a thrown error inside [onLine] stops the stream. */
@@ -139,31 +138,39 @@ function cloudConfig(settings, vault) {
   }
 }
 
-async function streamOllama({ baseUrl, model, messages, onDelta, signal, timeoutMs = CHAT_TIMEOUT_MS }) {
-  const address = normalizeBaseUrl(baseUrl, 'http://127.0.0.1:11434')
+/**
+ * Ollama's chat endpoint streams newline-delimited JSON. The local server and Ollama Cloud share
+ * the format and differ only in address, auth and error wording, so they share one reader.
+ */
+async function streamOllamaChat({
+  url,
+  headers,
+  model,
+  messages,
+  onDelta,
+  signal,
+  timeoutMs = CHAT_TIMEOUT_MS,
+  name,
+  address = '',
+  think = false,
+  emptyMessage,
+  httpError,
+}) {
   let response
   try {
-    response = await fetch(`${address}/api/chat`, {
+    response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: true,
-        ...(isQwen3(model) ? { think: false } : {}),
-      }),
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ model, messages, stream: true, ...(think ? { think: false } : {}) }),
       signal: combinedSignal(timeoutMs, signal),
     })
   } catch (error) {
     if (isCancellation(error, signal)) throw error
-    throw networkError(error, 'Ollama', address)
+    throw networkError(error, name, address)
   }
   if (!response.ok) {
     const detail = (await response.text().catch(() => '')).slice(0, 300)
-    throw new ProviderError(detail || `Ollama returned ${response.status}.`, {
-      status: response.status,
-      code: response.status === 404 ? 'model_missing' : 'ollama_error',
-    })
+    throw httpError(response.status, detail)
   }
   let text = ''
   let usage = null
@@ -181,63 +188,54 @@ async function streamOllama({ baseUrl, model, messages, onDelta, signal, timeout
       onDelta(delta)
     }
     if (payload?.done) {
-      usage = {
-        promptTokens: payload.prompt_eval_count ?? null,
-        completionTokens: payload.eval_count ?? null,
-      }
-    }
-  })
-  if (!text.trim()) {
-    throw new ProviderError('Ollama returned an empty reply. Check that the model is installed and ready.', {
-      code: 'empty_reply',
-    })
-  }
-  return { text, usage }
-}
-
-async function streamOllamaCloud({ apiKey, model, messages, onDelta, signal, timeoutMs = CHAT_TIMEOUT_MS }) {
-  let response
-  try {
-    response = await fetch(`${OLLAMA_CLOUD_URL}/api/chat`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true }),
-      signal: combinedSignal(timeoutMs, signal),
-    })
-  } catch (error) {
-    if (isCancellation(error, signal)) throw error
-    throw networkError(error, 'Ollama Cloud')
-  }
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => '')).slice(0, 300)
-    throw new ProviderError(
-      response.status === 401 || response.status === 403
-        ? 'Ollama Cloud rejected the key. Check it in Settings.'
-        : detail || `Ollama Cloud returned ${response.status}.`,
-      { status: response.status, code: response.status === 401 ? 'auth' : 'ollama_cloud_error' },
-    )
-  }
-  let text = ''
-  let usage = null
-  await readLines(response, (line) => {
-    let payload
-    try {
-      payload = JSON.parse(line)
-    } catch {
-      return
-    }
-    if (payload?.error) throw new ProviderError(String(payload.error).slice(0, 300), { code: 'ollama_cloud_error' })
-    const delta = payload?.message?.content
-    if (typeof delta === 'string' && delta) {
-      text += delta
-      onDelta(delta)
-    }
-    if (payload?.done) {
       usage = { promptTokens: payload.prompt_eval_count ?? null, completionTokens: payload.eval_count ?? null }
     }
   })
-  if (!text.trim()) throw new ProviderError('Ollama Cloud returned an empty reply.', { code: 'empty_reply' })
+  if (!text.trim()) throw new ProviderError(emptyMessage, { code: 'empty_reply' })
   return { text, usage }
+}
+
+function streamOllama({ baseUrl, model, messages, onDelta, signal, timeoutMs }) {
+  const address = normalizeBaseUrl(baseUrl, 'http://127.0.0.1:11434')
+  return streamOllamaChat({
+    url: `${address}/api/chat`,
+    headers: {},
+    model,
+    messages,
+    onDelta,
+    signal,
+    timeoutMs,
+    name: 'Ollama',
+    address,
+    think: isQwen3(model),
+    emptyMessage: 'Ollama returned an empty reply. Check that the model is installed and ready.',
+    httpError: (status, detail) =>
+      new ProviderError(detail || `Ollama returned ${status}.`, {
+        status,
+        code: status === 404 ? 'model_missing' : 'ollama_error',
+      }),
+  })
+}
+
+function streamOllamaCloud({ apiKey, model, messages, onDelta, signal, timeoutMs }) {
+  return streamOllamaChat({
+    url: `${OLLAMA_CLOUD_URL}/api/chat`,
+    headers: { Authorization: `Bearer ${apiKey}` },
+    model,
+    messages,
+    onDelta,
+    signal,
+    timeoutMs,
+    name: 'Ollama Cloud',
+    emptyMessage: 'Ollama Cloud returned an empty reply.',
+    httpError: (status, detail) =>
+      new ProviderError(
+        status === 401 || status === 403
+          ? 'Ollama Cloud rejected the key. Check it in Settings.'
+          : detail || `Ollama Cloud returned ${status}.`,
+        { status, code: status === 401 ? 'auth' : 'ollama_cloud_error' },
+      ),
+  })
 }
 
 function openRouterError(status, detail) {
@@ -445,11 +443,6 @@ module.exports = {
   listOllamaModels,
   listCloudModels,
   testProviders,
-  cloudConfig,
-  streamOllama,
-  streamOpenRouter,
-  streamOllamaCloud,
   normalizeMessages,
   isQwen3,
-  readLines,
 }

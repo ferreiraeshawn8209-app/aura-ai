@@ -12,18 +12,31 @@ const readline = require('node:readline')
  * stray console line break the app.
  */
 class SpeechBridge {
-  constructor({ scriptPath, powershell = 'powershell.exe', spawnImpl = spawn, logger = null, onExit = null } = {}) {
+  constructor({ scriptPath, powershell = 'powershell.exe', spawnImpl = spawn, logger = null } = {}) {
     this.scriptPath = scriptPath
     this.powershell = powershell
     this.spawnImpl = spawnImpl
     this.logger = logger
-    this.onExit = onExit
     this.child = null
-    this.stderr = ''
   }
 
   get running() {
     return Boolean(this.child && !this.child.killed)
+  }
+
+  /** Both modes run the same helper; the probe exits after listing recognizers. */
+  args(culture, probe = false) {
+    return [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      this.scriptPath,
+      ...(probe ? ['-Probe'] : []),
+      '-Culture',
+      culture,
+    ]
   }
 
   runProbe({ culture = 'en-US', timeoutMs = 15_000 } = {}) {
@@ -37,11 +50,10 @@ class SpeechBridge {
       }
       let child
       try {
-        child = this.spawnImpl(
-          this.powershell,
-          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath, '-Probe', '-Culture', culture],
-          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-        )
+        child = this.spawnImpl(this.powershell, this.args(culture, true), {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
       } catch (error) {
         finish({ ok: false, recognizers: [], error: `The speech helper could not start: ${error.message}` })
         return
@@ -84,14 +96,12 @@ class SpeechBridge {
 
   start({ culture = 'en-US', onEvent = () => {} } = {}) {
     if (this.running) return { started: true }
-    this.stderr = ''
     let child
     try {
-      child = this.spawnImpl(
-        this.powershell,
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath, '-Culture', culture],
-        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-      )
+      child = this.spawnImpl(this.powershell, this.args(culture), {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
     } catch (error) {
       onEvent({ type: 'error', message: `The speech helper could not start: ${error.message}` })
       return { started: false, error: error.message }
@@ -112,9 +122,7 @@ class SpeechBridge {
 
     child.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8').trim()
-      if (!text) return
-      this.stderr = `${this.stderr}${text}\n`.slice(-2000)
-      this.logger?.warn('Speech helper diagnostic output.', { line: text.slice(0, 400) })
+      if (text) this.logger?.warn('Speech helper diagnostic output.', { line: text.slice(0, 400) })
     })
 
     child.on('error', (error) => {
@@ -122,12 +130,9 @@ class SpeechBridge {
     })
 
     child.on('close', (code) => {
-      const wasRunning = this.child === child
-      if (wasRunning) this.child = null
-      if (wasRunning) {
-        onEvent({ type: 'stopped', code })
-        this.onExit?.()
-      }
+      if (this.child !== child) return
+      this.child = null
+      onEvent({ type: 'stopped', code })
     })
 
     return { started: true }

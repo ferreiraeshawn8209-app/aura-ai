@@ -49,7 +49,6 @@ class ToolRegistry {
       throw new Error('A tool needs an id, a name and a valid risk level.')
     }
     this.tools.set(tool.id, {
-      enabled: true,
       description: '',
       ...tool,
       requiresConfirmation: requiresConfirmation(tool.risk),
@@ -115,21 +114,19 @@ class ToolRegistry {
   }
 
   list() {
-    return [...this.tools.values()]
-      .filter((tool) => tool.enabled)
-      .map((tool) => ({
-        id: tool.id,
-        name: tool.name,
-        description: tool.description,
-        risk: tool.risk,
-        requiresConfirmation: tool.requiresConfirmation,
-        params: tool.params ?? [],
-      }))
+    return [...this.tools.values()].map((tool) => ({
+      id: tool.id,
+      name: tool.name,
+      description: tool.description,
+      risk: tool.risk,
+      requiresConfirmation: tool.requiresConfirmation,
+      params: tool.params ?? [],
+    }))
   }
 
   get(id) {
     const tool = this.tools.get(id)
-    if (!tool || !tool.enabled) throw new Error('That tool is not available.')
+    if (!tool) throw new Error('That tool is not available.')
     return tool
   }
 

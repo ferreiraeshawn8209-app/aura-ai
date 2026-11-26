@@ -13,9 +13,12 @@ const { ConfirmationRequired } = require('./tools.cjs')
 const { runTurn } = require('./agent.cjs')
 const { collectSetup } = require('./setup.cjs')
 const { WakeSession } = require('./wake.cjs')
+const { normalizeBaseUrl } = require('./settings.cjs')
+const localModel = require('./local-model.cjs')
 
 const ACTIVE_CHATS = new Map()
 const ACTIVE_PULLS = new Map()
+const ACTIVE_LOCAL_MODELS = new Map()
 const SECRET_NAMES = ['openrouter.apiKey', 'ollamaCloud.apiKey', 'elevenlabs.apiKey']
 const APPROVAL_TIMEOUT_MS = 120_000
 /** Pending tool approvals, keyed `requestId:callId`; the value settles the waiting promise. */
@@ -190,6 +193,60 @@ function registerIpc(context, { getWindow }) {
   })
   ipcMain.handle('providers:cancelPull', (_event, requestId) => {
     const controller = ACTIVE_PULLS.get(String(requestId ?? ''))
+    if (!controller) return { stopped: false }
+    controller.abort()
+    return { stopped: true }
+  })
+
+  ipcMain.handle('providers:installLocalModel', async (event, payload) => {
+    const requestId = String(payload?.requestId ?? '')
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(requestId) || ACTIVE_LOCAL_MODELS.has(requestId)) {
+      return { ok: false, error: 'That install request was not accepted, so nothing was installed.' }
+    }
+    const controller = new AbortController()
+    ACTIVE_LOCAL_MODELS.set(requestId, controller)
+    const channel = senderFor(event)
+    const emit = (progress) =>
+      channel.send('setup:localModelProgress', {
+        requestId,
+        model: localModel.WIZARDLM.tag,
+        ...progress,
+      })
+    const modelDir = path.join(context.userDataDir, 'models')
+    const baseUrl = normalizeBaseUrl(settings.get().ollamaBaseUrl, 'http://127.0.0.1:11434')
+    const run = (command, args, options = {}) =>
+      new Promise((resolve, reject) => {
+        const child = require('node:child_process').spawn(command, args, { ...options, stdio: 'ignore' })
+        child.on('error', reject)
+        child.on('exit', (code, signal) => {
+          if (code === 0) return resolve()
+          reject(new Error(`${command} ${args.join(' ')} failed (${signal ?? `exit code ${code}`})`))
+        })
+      })
+    emit({ status: 'starting', completed: 0, total: localModel.WIZARDLM.bytes })
+    try {
+      const result = await localModel.installWizardLM({
+        modelDir,
+        baseUrl,
+        run,
+        fetchImpl: fetch,
+        signal: controller.signal,
+        onProgress: emit,
+        logger: diagnostics,
+      })
+      diagnostics.info('The local model was installed.', { model: result.model })
+      return { ok: true, requestId, ...result }
+    } catch (error) {
+      const cancelled = controller.signal.aborted
+      if (cancelled) diagnostics.info('The local model install was stopped.', {})
+      else diagnostics.warn('The local model install failed.', { reason: error.message })
+      return { ok: false, cancelled, requestId, error: cancelled ? 'Stopped.' : error.message }
+    } finally {
+      ACTIVE_LOCAL_MODELS.delete(requestId)
+    }
+  })
+  ipcMain.handle('providers:cancelLocalModelInstall', (_event, requestId) => {
+    const controller = ACTIVE_LOCAL_MODELS.get(String(requestId ?? ''))
     if (!controller) return { stopped: false }
     controller.abort()
     return { stopped: true }

@@ -1,3 +1,87 @@
+## 2026-11-26 (x) — Local-model install wired into the desktop Setup screen
+
+IPC handlers, preload/api wiring, Setup-screen button, and `ipc-local-model.test.cjs` (4 tests).
+`npm test` → 108/108 pass. No running download touched.
+
+## 2026-11-26 (w) — Test review pass on local-model.test.cjs
+
+Cut redundant assertions, unified setup on the shared `fakeFetch` helper, kept behaviour-pinned checks.
+11/11 in the file and 104/104 across the desktop suite pass (9.7 s). No production code changed.
+
+## 2026-11-26 (v) — MODELFILENAME now follows the descriptor's tag
+
+`MODELFILENAME` was a module-level constant built from `WIZARDLM.tag`, so `createModel` always wrote a
+Modelfile named `wizardlm-uncensored-7b-q4_k_m.Modelfile` regardless of the descriptor passed. It is
+now `MODELFILENAME(descriptor = WIZARDLM)`, and `createModel` calls it with its descriptor, so the file
+follows the model's tag (e.g. `test-model-tiny.Modelfile` for `test-model:tiny`). Exported as before.
+The happy-path test pins the derived name. `node --check` and `node --test test/local-model.test.cjs`
+(11/11) pass.
+
+## 2026-11-26 (u) — The installer's happy path is now tested, not just its failure
+
+`installWizardLM` had only its digest-mismatch failure covered. One new test in
+`desktop/test/local-model.test.cjs` drives the whole success path with a fake fetch and a fake
+`run`: a 5-of-36-byte file resumes with `range: bytes=5-`, the imported bytes are read at the moment
+`ollama create` would see them (the payload once, so a doubled prefix fails), `ollama create` runs
+exactly once with the canonical tag, the Modelfile path and `cwd`, the probe's reply comes back as
+`reply`, the GGUF is deleted afterwards, the Modelfile stays, and progress ends in `ready`. It also
+pins the `MODELFILENAME` quirk noted in (t): the file is named from `WIZARDLM.tag`, not the
+descriptor. 11 tests in the file, 104 across the desktop suite, all passing.
+
+## 2026-11-26 (t) — The probe names the model it actually asked, and accepts reasoning as an answer
+
+`probeModel` hardcoded "WizardLM" in both failure messages even though it takes a `model`, and it
+treated a thinking-only reply as empty — the exact reply the earlier `qwen3:1.7b` transport check
+produced (32 eval tokens, all in `thinking`, `content: ''`). Errors now read
+`<model> did not answer (HTTP 500). …` and `<model> returned an empty reply…`; a reply with content in
+`message.thinking` is accepted and returned as `thinking`, and only a reply with neither channel
+still fails. `installWizardLM` reports `text || thinking` as the reply and logs that length, so a
+thinking-only install no longer prints a blank `reply:`. Tests 8 → 10 (thinking-only accepted, HTTP
+error names the model), full desktop suite 103/103, exit 0. The live download was untouched.
+
+## 2026-11-26 (s) — The local-model installer now has tests, run against a fake fetch
+
+New `desktop/test/local-model.test.cjs` (8 tests) pins the five failure modes of
+`desktop/electron/local-model.cjs` without a socket or an Ollama call. The module already takes
+`fetchImpl` as a parameter, so every test injects a fake; a 36-byte descriptor stands in for the 4 GB
+WizardLM file and each test works in its own `os.tmpdir()` folder. Covered: a partial file resumes
+with `range: bytes=N-` and ends as the payload exactly once; a complete file is reported done with
+**no request at all**; a 416 for a partial file is refused and the file kept; a 200 that ignores
+`Range` restarts the file instead of doubling it; a digest mismatch deletes the file and never calls
+`ollama`; an empty reply fails the probe (plus the answering case, so the probe cannot pass by always
+throwing). `node --test test/local-model.test.cjs` → 8/8, exit 0; full `npm test` → 101/101, exit 0.
+The live 4 GB install was not disturbed (37% at the time) and `ollama list` still shows only the two
+Qwen models. One finding, not changed: the 416 success branch in `downloadModel` is unreachable
+because a complete file returns before the request is made.
+
+## 2026-11-26 (r) — The `install` entry point now fails and reports like a CLI
+
+Fresh-eyes review of the `require.main === module` block in `desktop/electron/local-model.cjs` changed
+three things and left the pipeline alone. Progress is now timed (one line every 10 s) instead of
+deduped by percentage — one percent of 4 GB is ~40 MB, i.e. 60–100 s of silence on this link — and
+one-off statuses (`checking`/`verifying`/`creating`/`testing`/`ready`) still always print. A failed
+`ollama` run now names the signal instead of `exited with null`, a failure line says where the model
+file was kept so the next run resumes or re-imports, and the log opens with the tag and target
+folder. The failure path was exercised for real: bad model folder → `install failed: ENOTDIR…`,
+exit 1, no stack trace. The 4 GB resume is still running and was not disturbed.
+
+## 2026-11-26 (q) — WizardLM download resumed on the PC, install still in flight
+
+The existing `desktop/electron/local-model.cjs` installer was reused (plus a small `install` CLI entry
+point) and started: it resumes the 61 MB partial, then verifies SHA-256, imports
+`wizardlm-uncensored:7b-q4_k_m` and probes it, unattended. The transfer is link-bound (~0.4–0.7 MB/s,
+~4–5 Mbps measured against Hugging Face and Cloudflare; a mirror and parallel requests were slower), so
+it needs roughly 1.5–2 hours for the remaining ~3.5 GB. **Nothing is verified, imported or answering
+yet** — `ollama list` still has only the Qwen models. The stray LM Studio `llama-server` was stopped.
+
+## 2026-11-26 (p) — The WizardLM policies are simplified, not just added
+
+Reviewing (n)/(o) removed four kinds of redundancy: a doubled `10.0.2.2` check in the endpoint
+rule, a duplicated alias lookup between `resolve()` and `isAvailable()`, the "did not switch models"
+sentence repeated in both message branches, and the unused `adoptInstalled()` API (with its legacy
+tag) that restated what `resolve()` already does. No decision changed: the six affected suites pass,
+100 tests, 0 failures. Uncommitted, stacked on the routing work.
+
 ## 2026-11-26 (o) — The WizardLM change is now committed, hunk by hunk
 
 The files from (n) also carry unrelated uncommitted work, so this commit contains only the part

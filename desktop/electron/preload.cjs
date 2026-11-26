@@ -41,6 +41,9 @@ contextBridge.exposeInMainWorld('aura', {
     pullModel: (model, requestId) => invoke('providers:pullModel', { model, requestId }),
     cancelPull: (requestId) => invoke('providers:cancelPull', requestId),
     onPullProgress: subscribe('setup:pullProgress'),
+    installLocalModel: (requestId) => invoke('providers:installLocalModel', { requestId }),
+    cancelLocalModelInstall: (requestId) => invoke('providers:cancelLocalModelInstall', requestId),
+    onLocalModelProgress: subscribe('setup:localModelProgress'),
   },
   setup: {
     status: () => invoke('setup:status'),

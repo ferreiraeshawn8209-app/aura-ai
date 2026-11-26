@@ -74,6 +74,12 @@ test('leaving the Setup screen stops a pull that has sent no progress event yet'
         return Promise.resolve({ stopped: true })
       },
       onPullProgress: () => () => {},
+      installLocalModel: () => new Promise(() => {}),
+      cancelLocalModelInstall: (requestId) => {
+        cancels.push(requestId)
+        return Promise.resolve({ stopped: true })
+      },
+      onLocalModelProgress: () => () => {},
     },
     app: { openExternal: async () => ({ opened: true }) },
     voice: { probe: async () => ({ ok: true, recognizers: [] }) },

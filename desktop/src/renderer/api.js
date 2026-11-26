@@ -32,6 +32,9 @@ export const api = {
     pullModel: (model, requestId) => requireBridge().providers.pullModel(model, requestId),
     cancelPull: (requestId) => requireBridge().providers.cancelPull(requestId),
     onPullProgress: (handler) => requireBridge().providers.onPullProgress(handler),
+    installLocalModel: (requestId) => requireBridge().providers.installLocalModel(requestId),
+    cancelLocalModelInstall: (requestId) => requireBridge().providers.cancelLocalModelInstall(requestId),
+    onLocalModelProgress: (handler) => requireBridge().providers.onLocalModelProgress(handler),
   },
   setup: {
     status: () => requireBridge().setup.status(),

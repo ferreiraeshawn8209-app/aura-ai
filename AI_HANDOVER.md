@@ -1,3 +1,439 @@
+## Wire local-model install into the desktop Setup screen — 2026-11-26 (x)
+
+IPC handlers `providers:installLocalModel`/`providers:cancelLocalModelInstall` mirroring the pull
+pattern, preload + api.js wiring, a button in the Setup screen, and `ipc-local-model.test.cjs`
+(4 tests). `npm test` → 108/108 pass. No running download was touched.
+
+## Test review pass — 2026-11-26 (w)
+
+### Task
+
+Review `desktop/test/local-model.test.cjs` with fresh eyes: cut assertions the existing tests already
+cover, simplify the setup, keep every behaviour that matters pinned, green suite.
+
+### Change
+
+`desktop/test/local-model.test.cjs` only; no production code.
+
+Setup simplified:
+- The "complete file" subtest now uses the shared `fakeFetch` helper instead of a hand-rolled counter,
+  asserting `fetchImpl.calls.length === 0`.
+- The empty-reply test now uses `fakeFetch` instead of a manual `calls` array.
+
+Redundant assertions removed (each is still pinned by another test or by a stronger one in the same test):
+- complete file: the trailing `readFileSync === PAYLOAD` (0 requests + exact result already pin it).
+- Range ignored: the trailing `readFileSync === PAYLOAD` (size check remains).
+- happy path: the `Range` header (resume test), `downloaded` count (resume test), `result.ok`,
+  `result.kept`, the probe request's URL and body model (empty-reply test), and the post-run
+  `Modelfile` exists check (already read above).
+- digest mismatch: the redundant `existsSync(tiny.gguf)` (empty dir already implies it).
+
+Kept: resume/downloaded behaviour, 416 refuse, Range-ignored size, digest mismatch + empty dir,
+probe empty/thinking/HTTP, and the happy path's resume-at-import, import wiring, reply, deletion.
+
+### Verification (actual)
+
+- `node --test test/local-model.test.cjs` → 11 tests, 11 pass, 0 fail, exit 0 (0.65 s).
+- `npm test` → 104 tests, 104 pass, 0 fail, exit 0 (9.7 s).
+
+### Unverified
+
+- No real Ollama/HTTP exercised; unchanged from before.
+
+## MODELFILENAME derives from the descriptor's tag — 2026-11-26 (v)
+
+### Task
+
+`MODELFILENAME` was a module-level constant built from `WIZARDLM.tag`, so `createModel` wrote and
+imported a Modelfile named `wizardlm-uncensored-7b-q4_k_m.Modelfile` no matter which descriptor was
+passed. That mismatched the test descriptor and would have mismatched any non-default model.
+
+### Change
+
+`desktop/electron/local-model.cjs`: `MODELFILENAME` is now a function `MODELFILENAME(descriptor = WIZARDLM)`
+returning `${descriptor.tag.replace(/[:/]/g, '-')}.Modelfile`, and `createModel` calls it with its
+`descriptor` argument. `MODELFILENAME` is still exported, so callers that relied on the default name
+keep working via `MODELFILENAME()`.
+
+`desktop/test/local-model.test.cjs`: the happy-path test now pins `test-model-tiny.Modelfile` (the name
+derived from `test-model:tiny`) instead of the old hardcoded one, and its comment no longer describes
+the mismatch as intentional.
+
+### Verification (actual)
+
+- `node --check desktop/electron/local-model.cjs` passed.
+- `node --test test/local-model.test.cjs` → 11 tests, 11 pass, 0 fail, exit 0.
+- Full `npm test` not re-run; only `local-model.test.cjs` and the syntax check were affected.
+
+### Unverified
+
+- No real Ollama import was exercised; only the fake-`run` path.
+
+## Happy-path test for installWizardLM — 2026-11-26 (u)
+
+### Task
+
+Cover `installWizardLM`'s success path — resume, verify, import, probe, GGUF deleted — with a fake
+`run` and a fake probe, because only its digest-mismatch failure was tested.
+
+### Change
+
+One test added to `desktop/test/local-model.test.cjs`, no production code touched:
+`'the happy path resumes, verifies, imports, probes and then deletes the GGUF'`.
+
+Setup is the same 36-byte `PAYLOAD` descriptor used by the other tests, with 5 bytes already on disk
+and a fake `fetch` that answers the download with a 206 carrying only the missing bytes and the probe
+with `message.content: 'ready'`. `run` records its arguments instead of spawning anything.
+
+What it asserts, in run order:
+
+- **Resume** — exactly two requests (download + probe), the download carrying `range: bytes=5-`, and
+  `result.download` reporting `resumed: true` / `downloaded: 31`.
+- **Verify** — the bytes on disk at the moment `ollama create` runs equal the whole payload, so a
+  doubled prefix fails the test. This has to be read *inside* the fake `run`: a first draft read the
+  file after the call returned and failed with `ENOENT`, because the happy path deletes the GGUF.
+- **Import** — `run` is called exactly once, as `ollama create test-model:tiny -f <modelfile>` with
+  `cwd: modelDir` (the Modelfile's `FROM ./tiny.gguf` is relative), and the written Modelfile contains
+  `FROM ./tiny.gguf`.
+- **Probe** — the second request is `…/api/chat` for the canonical tag, and its reply `ready` is what
+  `result.reply` holds.
+- **Cleanup** — the GGUF is deleted (`kept: false`), the Modelfile remains so a re-import is possible,
+  and the last progress event is `ready`.
+
+It also tracks the fix in (v): `MODELFILENAME` now derives from the descriptor's tag, so the Modelfile
+is named `test-model-tiny.Modelfile` for this descriptor. The test asserts that name explicitly, so a
+regression back to the hardcoded tag fails.
+
+### Verification (actual)
+
+- `node --test test/local-model.test.cjs` → **11 tests, 11 pass, 0 fail**, exit 0.
+- `npm test` (all desktop suites) → **104 tests, 104 pass, 0 fail**, exit 0, 24.7 s.
+- Nothing was spawned and nothing was fetched: the download is served from a Buffer, `run` is a plain
+  function, and the workspace is a temp folder removed afterwards.
+- One failed draft is recorded above (`ENOENT` on the post-run read); fixed by reading inside `run`,
+  which is the stronger assertion anyway.
+
+### Unverified
+
+- Still no real `ollama` binary, real model or real HTTP: this proves the wiring between the steps,
+  not that a real import of the 4 GB GGUF succeeds. That waits on the download.
+- `keepGguf: true` is untested; every test uses the default.
+
+## Hardening the model probe — 2026-11-26 (t)
+
+### Task
+
+`probeModel` in `desktop/electron/local-model.cjs` said "WizardLM" in its failure text even when it
+was probing another model, and it called a thinking-only reply "empty". Name the probed model in
+errors, treat a thinking-only response as an answer, keep the strict empty-reply failure.
+
+### Change
+
+```js
+throw new Error(`${model} did not answer (HTTP ${response.status}). ${detail.slice(0, 200)}`.trim())
+…
+const text = String(data?.message?.content ?? '').trim()
+const thinking = String(data?.message?.thinking ?? '').trim()
+if (!text && !thinking) {
+  throw new Error(`${model} returned an empty reply, so it is not being reported as ready.`)
+}
+return { model: String(data?.model ?? model), text, thinking }
+```
+
+This is the reply shape the earlier transport check actually produced: Ollama's `qwen3:1.7b` answer
+was HTTP 200 with `eval_count: 32`, `content: ''` and 137 characters in `message.thinking` — the old
+code threw "empty reply" on a model that had clearly answered.
+
+`installWizardLM` follows through, so a thinking-only success is not reported as a blank reply:
+
+```js
+const visible = reply.text || reply.thinking
+logger?.info('WizardLM answered a test request.', { model: descriptor.tag, characters: visible.length })
+…
+return { ok: true, model: descriptor.tag, reply: visible, download, gguf: created.gguf, kept: keepGguf }
+```
+
+`probeModel` now returns `{ model, text, thinking }` — `text` and `thinking` are the two channels,
+empty string when absent — instead of `{ model, text }`. Nothing outside the tests and the CLI
+consumes it yet (`grep probeModel` in `electron/` and `src/` finds only this module).
+
+### Verification (actual)
+
+- `node --check electron/local-model.cjs` → `SYNTAX_OK`.
+- `node --test test/local-model.test.cjs` → **10 tests, 10 pass, 0 fail**, exit 0. The suite gained two
+  assertions of the new behaviour: `content: ''` + `thinking: 'The user wants one word: ready.'`
+  resolves to `{ model, text: '', thinking: … }`; and a 500 with the detail `model not found` rejects
+  as `qwen3:4b-q4_K_M did not answer (HTTP 500). model not found` — which fails if the name is still
+  hardcoded. The strict case is unchanged and still asserted: whitespace-only content with no
+  `thinking` rejects with `<model> returned an empty reply`.
+- `npm test` (all desktop suites) → **103 tests, 103 pass, 0 fail**, exit 0, 14.8 s.
+- The `installWizardLM` success path is not covered by the suite, so it was exercised once directly
+  with a fake `run` and a fake probe (small descriptor in a temp dir): `ok: true`, `reply: "The answer
+  is: ready"` (taken from `thinking`), log `characters: 20`, one `ollama` invocation, GGUF deleted,
+  only the Modelfile left. That confirms `visible` is defined before both uses.
+- The live 4 GB download was not touched by any of this; the running process already had the old
+  module in memory.
+
+### Observed, not changed
+
+- `MODELFILENAME` is derived from the module-level `WIZARDLM.tag`, not from the descriptor, so an
+  overridden descriptor still writes `wizardlm-uncensored-7b-q4_k_M.Modelfile`. Real installs only use
+  the WizardLM descriptor, and the file name is only a label, so this was left alone.
+- The probe's request still asks for `num_predict: 32` and does not set `think: false`. A thinking
+  model may spend the whole budget on reasoning; that is now accepted rather than failing, which is
+  the behaviour this task asked for, but the probe still proves only that the model answered, not
+  that it followed the "single word" instruction.
+
+### Unverified
+
+- No run against a real thinking model over the network. The accepted-shape behaviour is proven
+  against a fake response of the exact shape Ollama produced earlier, not against a live `/api/chat`.
+- The real WizardLM file and any WizardLM reply are still waiting on the download.
+
+## Unit tests for the local-model installer — 2026-11-26 (s)
+
+### Task
+
+Add unit tests for `desktop/electron/local-model.cjs` using a fake `fetch`: resuming from a partial
+file, a 416 with a complete file, a server that ignores `Range`, a digest mismatch deleting the file,
+and an empty reply failing the probe — with nothing downloaded for real and no installed model
+touched. The WizardLM download was left running throughout.
+
+### New file
+
+`desktop/test/local-model.test.cjs` — `node:test` + `assert/strict`, matching the other desktop suites
+(`'use strict'`, a header comment stating the contract, `os.tmpdir()` workspaces removed in `t.after`).
+
+No production code changed. The module already accepts `fetchImpl` on `downloadModel`,
+`installWizardLM` and `probeModel`, so nothing is monkey-patched and `globalThis.fetch` is never
+replaced: a 36-byte `PAYLOAD` descriptor stands in for the 4 GB GGUF, `bytes` is its length, and its
+SHA-256 is computed in the test rather than copied from the real model.
+
+### What each test pins
+
+1. **Resume.** 5 of 36 bytes on disk → the one request carries `range: bytes=5-`, the result reports
+   `resumed: true` and `downloaded: 31`, and the finished file deep-equals the payload — which fails
+   if the prefix is written twice.
+2. **416.** Two subtests, because the honest behaviour differs by state:
+   - *complete file*: `downloadModel` returns before calling `fetch` (`requests === 0`), reporting
+     `{ completed: 36, total: 36, resumed: true, downloaded: 0 }` and one `downloading` progress event;
+   - *partial file*: a 416 rejects with "could not be resumed" and leaves the 5 bytes in place, so a
+     retry (or the user's manual delete) still has something to work with.
+3. **`Range` ignored.** 5 bytes on disk plus a 200 carrying the whole body → `statSync(target).size`
+   is 36, not 41, and the content is the payload. This is the guard that stops a resumed install from
+   producing a corrupt file that still matches the expected length.
+4. **Digest mismatch.** `installWizardLM` with a wrong `sha256` → rejects with "did not match the
+   verified SHA-256", the directory is **empty** afterwards (neither the GGUF nor a Modelfile), and the
+   injected `run` is never called — it throws if reached, so an accidental import fails the test
+   loudly rather than running `ollama`.
+5. **Empty probe.** `/api/chat` answers 200 with whitespace-only content → rejects with "empty reply";
+   the same test asserts the request URL (`…/api/chat`, trailing slash on the base URL stripped), the
+   model tag and `stream: false`, so the failure is about content rather than transport. A subtest
+   then serves `message.content: 'ready'` and expects `{ model, text: 'ready' }`, so the probe cannot
+   pass by always throwing.
+
+### Verification (actual)
+
+- `cd desktop && node --test test/local-model.test.cjs` → **8 tests, 8 pass, 0 fail**, `EXIT=0`
+  (5 top-level tests, 3 subtests).
+- `cd desktop && npm test` (all suites, `node --test`) → **101 tests, 101 pass, 0 fail**, `EXIT=0`,
+  47.9 s. The 8 new tests are the only change to that count; no existing suite broke.
+- Nothing real was fetched or imported: the temp dirs are under `os.tmpdir()` and removed, and
+  `ollama list` afterwards still shows only `qwen3:1.7b` and `qwen3:4b-q4_K_M`.
+- The live install was unaffected: `/tmp/wiz/install.log` moved from 34% to 37%
+  (1,510,013,196 bytes) during the work, and the partial GGUF in `%APPDATA%` kept growing.
+
+### Finding, deliberately not changed
+
+The 416 success branch in `downloadModel` (`size === descriptor.bytes` after a 416) is unreachable: a
+file that is already the full size returns at the `start === descriptor.bytes` check before any
+request, and a 416 therefore always means bytes are missing. It is harmless defensive code, and the
+tests pin the behaviour a caller can actually observe rather than the dead branch. Removing it is a
+separate decision, not part of adding tests.
+
+### Unverified
+
+- The happy path of `installWizardLM` (import → probe → GGUF removed) is still uncovered; only its
+  digest-mismatch failure is. Covering it needs a fake `run` plus a fake probe, which is worth adding
+  if the Setup screen starts calling this function.
+- Nothing here tests the real 4 GB file: no SHA-256 was checked against the actual GGUF, and no
+  WizardLM request has ever succeeded. That still depends on the download finishing.
+
+## Fresh-eyes review of the `install` entry point — 2026-11-26 (r)
+
+### Task
+
+Review the `require.main === module` block added to `desktop/electron/local-model.cjs` in (q):
+simplify what is unnecessary, make progress output and exit codes behave when the run fails partway,
+cut what is not needed. The download itself was left running.
+
+### What changed (3 edits, entry point only)
+
+1. **Progress is timed, not percentage-deduped.** The old guard printed a line per percent change.
+   One percent of 4,081,009,920 bytes is ~40 MB, which at the measured 0.4–0.7 MB/s is 60–100 s of
+   silence — indistinguishable from a hang in a 2-hour unattended log. It now prints a `downloading`
+   line at most every 10 s (`if (progress.status === 'downloading' && now - lastProgressAt < 10_000)
+   return`), and every other status always prints because the guard is scoped to `downloading`.
+   This replaced `lastPercent`, so the block is no shorter but no longer goes quiet.
+2. **Failure messages carry the signal and the file location.** `child.on('exit', (code, signal))`
+   reports `failed (SIGKILL)` instead of the old `exited with null` when `ollama` is killed; and after
+   `install failed: …` the block prints `Model file kept at <path>; run this command again to resume
+   or re-import.` **only when that GGUF exists**, so it stays quiet after a digest mismatch (which
+   deletes the file) and appears exactly where it helps: a failed `ollama create` or probe, with a
+   complete 4 GB file already on disk.
+3. **The log opens with the tag and folder** (`installing wizardlm-uncensored:7b-q4_k_m into <dir>`),
+   so an old log is readable without knowing which env vars were set.
+
+Exit codes were already right and are unchanged: `.then` leaves the code at 0, `.catch` sets
+`process.exitCode = 1` (never `process.exit()`, so Node flushes stdout to a pipe or file first), and
+Ctrl+C keeps Node's default SIGINT handling, which leaves a valid partial file that the next run
+resumes. No `--keep-gguf` flag, progress bar, byte formatter, speed estimate or SIGINT handler was
+added.
+
+### Verification (actual)
+
+- `node --check desktop/electron/local-model.cjs` → `SYNTAX_OK`, exit 0.
+- Throttle logic exercised on a synthetic sequence: `checking` → two `downloading` ticks inside 10 s
+  (suppressed) → one past 10 s (printed) → `verifying`/`creating`/`testing`/`ready` (all printed, none
+  swallowed by the time guard). Output: `checking 10%`, `downloading 12%`, `verifying 100%`,
+  `creating 100%`, `testing 100%`, `ready 100%`.
+- Failure path run for real with an impossible folder (`AURA_MODEL_DIR` pointing *through* a file):
+  `install failed: ENOTDIR: not a directory, mkdir '…\package.json'`, `EXIT=1`, one line on stderr,
+  no stack trace, and the "model file kept" line correctly absent. `package.json` unchanged.
+- The live 4 GB install (started in (q)) was not touched: at review time its log showed `downloading
+  34% (1387612499/4081009920)` and the partial GGUF on disk was 1,421,395,029 bytes. It keeps the
+  old, percent-based cadence because the module was already loaded; the new cadence applies to the
+  next run.
+
+### Unverified
+
+- The "model file kept" line is not exercised end-to-end: it needs a verified 4 GB GGUF followed by a
+  failing `ollama create` or probe, and there is no model yet. Only the `fs.existsSync` guard and the
+  template string are reasoned about, not observed.
+- The `signal` branch of the `run` helper is unexercised — no `ollama` process was killed mid-import.
+- SHA-256 verification, `ollama create` and any WizardLM reply remain impossible until the download
+  finishes.
+
+### Note on the test itself
+
+The first failure test used Git Bash's `$(pwd)`, i.e. `/c/Users/…`, which Node (a native Windows
+binary) resolves as `C:\c\Users\…`. That created a stray tree at `C:\c\…\package.json\models\` with a
+5 MB partial GGUF before the 30 s timeout stopped it. The whole `C:\c` tree was confirmed to contain
+only that test output (created the same minute), removed, and re-checked as gone; the repo's
+`package.json` was never touched. The retest used an explicit `C:/…` path.
+
+### Left alone deliberately
+
+Everything below the entry point (`downloadModel`, `sha256File`, `createModel`, `probeModel`,
+`installWizardLM`, `modelfile`, `preferredModelAfterInstall`), the `OLLAMA_HOST` → `http://host:port`
+convention (Ollama's own format has no scheme), the `APPDATA`/`os.homedir()` fallback, `stdio:
+'inherit'` for `ollama` output, and the optional `logger`/`keepGguf` parameters, which the Setup path
+uses and the CLI simply does not pass.
+
+## WizardLM install on the PC — download running, not yet imported — 2026-11-26 (q)
+
+### Task
+
+Resume the partial `WizardLM-7B-uncensored.Q4_K_M.gguf` download, verify its SHA-256, import it into
+Ollama as `wizardlm-uncensored:7b-q4_k_m`, and send one real request.
+
+### Reused, not rewritten
+
+`desktop/electron/local-model.cjs` already contained the whole pipeline (`downloadModel` with `Range`
+resume and a guard against servers that ignore `Range`, `sha256File`, `createModel` → `ollama create`,
+`probeModel` → `/api/chat`). The only change was an `install` entry point at the bottom of that file
+(`require.main === module`), node builtins only, so the same code path can be run without Electron:
+
+```
+node desktop/electron/local-model.cjs install     # AURA_MODEL_DIR / OLLAMA_HOST override the defaults
+```
+
+That file is **untracked** in git (a previous session created it), so nothing was committed; the
+working tree keeps it exactly as found plus the entry point.
+
+### State at hand-off
+
+- Stray `llama-server` (LM Studio's Q4_K_S, PID 16720, ~3.9 GB RAM) was stopped to free memory for the
+  Ollama import and probe. `127.0.0.1:1234` now refuses connections.
+- Download resumed from the existing partial at 61,116,416 bytes and is **still running** (node, PID 764,
+  log `/tmp/wiz/install.log`). It resumes rather than restarting because Hugging Face answered 206.
+- **Measured link:** ~0.37–0.68 MB/s to `huggingface.co` and ~0.21 MB/s to Cloudflare, i.e. the
+  connection itself is the bottleneck (~4–5 Mbps). `hf-mirror.com` was 0.13 MB/s and four parallel
+  range requests got 0.06 MB/s while sharing the link, so no mirror, extra connection or new downloader
+  would finish this meaningfully sooner.
+- Ollama 0.40.17 is running and reachable at `127.0.0.1:11434`.
+
+### Not done (do not describe as working)
+
+- **SHA-256 not yet checked, nothing imported, no WizardLM request has ever been answered.** The file is
+  incomplete, so `ollama list` still shows only `qwen3:1.7b` and `qwen3:4b-q4_K_M`.
+- On completion the running process does the rest itself: verifies the digest against
+  `4280add7…dc6baf`, writes the Modelfile, runs `ollama create wizardlm-uncensored:7b-q4_k_m`, probes it
+  with `/api/chat`, then deletes the GGUF (Ollama keeps its own copy). A digest mismatch deletes the
+  file and imports nothing.
+
+### Partially validated in the meantime
+
+- `modelfile()` prints the expected `FROM ./WizardLM-7B-uncensored.Q4_K_M.gguf`, the Vicuna
+  `USER:`/`ASSISTANT:` template, `temperature 0.7`, `num_ctx 4096`.
+- `probeModel()` against `qwen3:1.7b` returned HTTP 200 with `eval_count: 32` and
+  `done_reason: "length"` but **empty** `content` — qwen3 spends the 32-token budget inside its
+  `thinking` block (137 chars). So the probe's transport works and its strictness is correct; it simply
+  cannot be demonstrated on a thinking model. WizardLM emits no thinking block.
+- Minor wart left alone: `probeModel`'s failure text says "WizardLM" even when probing another model.
+
+### Next steps
+
+1. Watch `/tmp/wiz/install.log`; it ends with `EXIT:<code>` and, on success, a `model:`/`reply:` pair.
+2. `ollama list` must then show `wizardlm-uncensored:7b-q4_k_m` (~4.1 GB).
+3. If the run died (sleep, reboot, disconnect), re-run the same command: it resumes from the bytes on
+   disk. A truncated or corrupt file fails the digest and is deleted, so re-running is safe.
+4. Only then point the phone at it (`lmStudioBaseUrl`/Ollama endpoint on the PC, `AiProvider.OLLAMA`,
+   model tag above) — that step is still untouched.
+
+## Fresh-eyes simplification of the WizardLM changes — 2026-11-26 (p)
+
+Reviewed the four pieces of entry (n)/(o) for redundancy and simplified them without changing what
+they decide. Everything here is **uncommitted**, on top of the still-uncommitted routing work.
+
+### Removed
+
+- `OllamaEndpointPolicy` checked `10.0.2.2` twice: once to reject it on a phone, then
+  `emulatorHost = isAndroidEmulator && host == "10.0.2.2"` to re-allow it on an emulator. The two
+  checks are now one branch (`if (host == "10.0.2.2") { if (!isAndroidEmulator) reject } else if (!isPrivate(host)) reject`),
+  so the host is decided once and the flag that undid the first decision is gone.
+- `OllamaModelSelectionPolicy.resolve()` and `isAvailable()` each re-implemented the same
+  exact-then-alias lookup. Both now call one private `listedName(models, requested)`.
+  `installedNames()` was a one-line alias for `map { it.name }` and is deleted; its single caller
+  maps inline.
+- `missingModelMessage()` repeated "Aura did not switch models on its own." in both branches. The
+  sentence is now outside the branch and only the WizardLM-specific note is conditional. `take(6)`
+  became the named `MAX_LISTED_MODELS`.
+- `PreferredLocalModel.adoptInstalled()` was **dead production code** — nothing in `main/` called
+  it, and it restated the rule `resolve()` already enforces (prefer WizardLM only when nothing was
+  saved). Deleted with its test and with `LEGACY_DEFAULT_TAG`/`FAMILY`, which only it used. The
+  identity constants (`TAG`, `SOURCE_REPO`, `SOURCE_FILE`, `EXPECTED_BYTES`, `SHA256`) stay: they
+  are the verified-artefact record and `T1000SettingsDefaultsTest` pins them.
+- The `lastResponseLabel` if/else in `ChatViewModel` is one expression now.
+
+### Kept deliberately
+
+- The `when` in `providerLabel` still has an `AiProvider.AUTOMATIC` arm even though the router
+  never records `AUTOMATIC` as an answering provider: Kotlin needs the `when` exhaustive, and
+  replacing a live-looking label with an `error()` would be worse.
+- `OllamaLocalChatStatusPolicy.message()` matches the selected model case-sensitively while the
+  selection policy is case-insensitive. That predates this work and changing it alters a message
+  decision, so it is left as a follow-up rather than folded into a simplification.
+
+### Verification
+
+`./gradlew :app:testDebugUnitTest` (from the repo root — the wrapper is at the root, `:app` maps to
+`android/app`) over the six affected suites: **BUILD SUCCESSFUL, exit 0, 100 tests, 0 failures,
+0 skipped** (`OllamaSettingsDiscoveryPolicyTest` 39, `ChatViewModelTest` 24, `OllamaEndpointPolicyTest`
+15, `T1000SettingsDefaultsTest` 10, `ActiveProviderPolicyTest` 8, `PrivateNetworkAddressPolicyTest` 4).
+Behaviour is unchanged: every assertion that pinned the old logic still passes, and the only deleted
+test covered the deleted `adoptInstalled`.
+
 ## Hunk-scoped commit of the Android WizardLM change — 2026-11-26 (o)
 
 Committed only the part of entry (n) that is independent of the large unrelated uncommitted work

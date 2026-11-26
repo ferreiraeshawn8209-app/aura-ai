@@ -1,3 +1,57 @@
+## Real Ollama pull from Setup, stopped mid-download — 2026-11-26 (m)
+
+Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,
+nothing was pushed, and no installer was built.
+
+### Task
+
+Start a real pull of a small model from the Setup screen against the local Ollama and stop it mid-download, so the
+pull path is exercised for real instead of against a stub, then report what actually happened.
+
+**Correction to (k) and (l):** their lines saying no real pull was started or stopped are superseded by this entry.
+The pull, the progress stream, the Stop button and the abort all ran against the real app and the real Ollama.
+
+### How it was run
+
+- Ollama 0.40.17 on `http://127.0.0.1:11434`, with `qwen3:1.7b` and `qwen3:4b-q4_K_M` installed. Neither was touched.
+- The default model (`qwen3:4b-q4_K_M`) is installed, so Setup would have hidden Pull. The app was therefore started
+  with a throwaway `--user-data-dir` holding only `{"ollamaModel":"qwen3:0.6b"}` (523 MB, 4 layers, not installed).
+  `app.info().dataDir` confirmed that profile; the real `%APPDATA%\Aura T1000\` was never opened.
+- Real `electron .` (no smoke flag) with `--remote-debugging-port=9333`, driven over CDP: read the Setup DOM,
+  clicked `#setup-pull`, sampled the DOM, clicked `#setup-stop-pull`. A second subscriber on
+  `window.aura.providers.onPullProgress` recorded every event verbatim. The throwaway profile, driver and result
+  file were deleted afterwards; no app code was changed.
+
+### What happened
+
+Run 1 stopped at the first byte event — 1,369 / 522,640,096 bytes, 0%, 20 events — which is real but not
+representative, so it was repeated and cancelled at a visible percentage.
+
+Run 2, recorded:
+
+| Moment | Observed |
+| --- | --- |
+| Before the pull | chip `Model missing`; "Ollama is running, but qwen3:0.6b is not installed yet."; Pull visible, Stop hidden |
+| Progress | **725** `setup:pullProgress` events in 45.7 s, all with the same `requestId`: `starting` (0/0), `pulling manifest` (0/0), then `pulling 7f4030143c1c` once per chunk at roughly 16/s (~64 KB per event), each `{requestId, model, status, completed, total}` |
+| Stop pressed | 20,049,509 / 522,640,096 bytes = 3.83%, shown as "pulling 7f4030143c1c · 4%", bar width 4% |
+| 10 ms after Stop | text "Pull stopped.", toast "Pull stopped.", Stop hidden, Pull visible again, bar width back to 0% |
+| After the abort | no further event; `cancelPull` with the same id returns `{stopped:false}`, so the id was released |
+| Main log | `INFO An Ollama model pull was stopped. {"model":"qwen3:0.6b"}` |
+| Afterwards | `setup:status` reachable, `modelReady:false`; `GET /api/tags` still lists only the two original models |
+
+The bar dropping to 0% with the "Pull stopped." text is existing behaviour: `setProgress` reads `pulling?.percent`
+after `pulling` has been cleared, so it draws 0 for the final message. Cosmetic, left unchanged.
+
+### Not verified / side effects
+
+- No pull was allowed to complete, so the success path and the "is ready" toast were not exercised live.
+- The abort is the renderer's fetch being aborted. Ollama's own log was not inspected, so an immediate server-side
+  stop is inferred from the app's log line and the absent model, not observed.
+- Ollama keeps the ~20 MB partial blob for resume; it is not a registered model and nothing was deleted. A later
+  pull of `qwen3:0.6b` will resume from it.
+- No screenshot was taken; the evidence is DOM text, the recorded event payloads and the log line. Only one model
+  and one size were tried, and the real profile and its saved settings were not used.
+
 ## Desktop main-process test for the pull id and cancel ordering — 2026-11-26 (l)
 
 Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,

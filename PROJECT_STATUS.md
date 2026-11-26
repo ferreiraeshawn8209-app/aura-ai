@@ -1,3 +1,17 @@
+## 2026-11-26 (m) — A real model pull was started from Setup and stopped mid-download
+
+- **Problem.** Every earlier statement about the pull path was made against a stubbed `pullOllamaModel`; no download,
+  no progress stream and no real abort had ever run.
+- **Change.** No app code changed. The real app was launched on a throwaway `--user-data-dir` with `qwen3:0.6b`
+  configured (523 MB, not installed), then driven over CDP through the actual Setup screen: Pull clicked, Stop
+  clicked at 4%.
+- **Verified.** 725 progress events in 45.7 s (`starting` → `pulling manifest` → `pulling 7f4030143c1c`, ~16/s);
+  stop at 20,049,509 / 522,640,096 bytes; "Pull stopped." text and toast 10 ms later, Pull back and Stop hidden;
+  the id was released (`cancelPull` → `{stopped:false}`); the main log records the stop; `qwen3:0.6b` is still not
+  installed and the two existing models are untouched.
+- **Not verified.** No pull completed; Ollama's server-side abort was not observed directly; a ~20 MB partial blob
+  is retained by Ollama for resume. Nothing was deleted.
+
 ## 2026-11-26 (l) — The main process's pull id handling is tested, not only reasoned about
 
 - **Problem.** `ipc.cjs` accepts, refuses and cancels model pulls by id, but `npm test` runs without Electron, so

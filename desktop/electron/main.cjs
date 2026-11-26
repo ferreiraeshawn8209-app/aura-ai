@@ -224,7 +224,8 @@ async function runSmokeTest() {
         const reason = event.reason;
         pageErrors.push(String((reason && reason.message) || reason || 'unhandled rejection'));
       });
-      await wait(500);
+      // No settling delay here: the loop below waits for each screen to draw, which also covers the
+      // boot that attaches the navigation handlers.
       const nav = [...document.querySelectorAll('[data-nav]')].map((node) => node.getAttribute('data-nav'));
       const api = window.aura ? Object.keys(window.aura) : [];
       const info = window.aura ? await window.aura.app.info() : null;
@@ -259,8 +260,6 @@ async function runSmokeTest() {
           renderError,
         });
       }
-      document.querySelector('[data-nav="dashboard"]')?.click();
-      await wait(300);
       return {
         title: document.title,
         nav,
@@ -271,8 +270,6 @@ async function runSmokeTest() {
         voiceCount: voices.length,
         voiceSample: voices.slice(0, 3),
         nodeIsolated: typeof window.require === 'undefined' && typeof window.process === 'undefined',
-        bodyCharacters: document.body.innerText.trim().length,
-        renderedViews: document.querySelectorAll('[data-view]').length,
         views,
         pageErrors: pageErrors.slice(0, 5),
       };
@@ -287,8 +284,6 @@ async function runSmokeTest() {
       probe.wakePhrase === 'yo, yo, yo' &&
       probe.toolCount >= 3 &&
       probe.nodeIsolated &&
-      probe.bodyCharacters > 200 &&
-      probe.renderedViews >= 1 &&
       viewsOk &&
       probe.pageErrors.length === 0
     if (!viewsOk || probe.pageErrors.length) {

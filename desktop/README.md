@@ -101,11 +101,16 @@ certificate that is not part of this repository.
 
 ```bash
 cd desktop
-npm test          # unit tests for routing, wake logic, vault, storage, tools, redaction
+npm test          # unit tests for routing, wake logic, vault, storage, tools, redaction, conversation
 npm run smoke     # launches the real app headlessly, checks the UI and bridge, then exits
 ```
 
-`npm test` needs no network, no keys and no display. `npm run smoke` starts Electron, loads the
+`npm test` needs no network, no keys and no display. `test/chat-turn.test.cjs` loads the real
+Conversation screen (`app.js`, `api.js`, `views/chat.js`) in jsdom with a stubbed bridge that replays
+a scripted chat turn — no provider and no Electron — and asserts what the smoke probe cannot see:
+the streamed text stays raw until the reply ends and is markdown afterwards, stopping a reply shows
+“Stopped.” once and adds no second warning, and the status bar flags a cloud fallback but not a local
+answer. `jsdom` is a dev dependency used only by that test. `npm run smoke` starts Electron, loads the
 renderer, opens all seven screens, reads the navigation, bridge surface, wake phrase and tool list,
 prints one `SMOKE_RESULT {...}` line and exits with a non-zero code if a check fails — including a
 screen that failed to render or an uncaught error in the page.
@@ -252,7 +257,8 @@ or filesystem tool.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 84 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, first-run checklist and model pull, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
+| `npm test` | 88 tests, 0 failures (routing, fallback, no-retry-after-text, tool calls and results, approval denial, tool limits, first-run checklist and model pull, conversation behaviour, wake/sleep, vault, store, tools, redaction, ElevenLabs request, persona). |
+| Conversation screen | A scripted turn through the real renderer (jsdom, stubbed bridge) proves markdown is applied only when the reply ends, a cancelled reply shows “Stopped.” once with no extra notice, and the status bar flags a cloud fallback. Reintroducing any of the three defects fails the test. |
 | `npm run smoke` | App loads from source and every screen is opened: dashboard, setup, conversation, history, tools, settings and diagnostics all render (191–1970 characters each), no page error, 12 bridge namespaces, wake phrase `yo, yo, yo`, 4 tools, `window.require`/`process` absent. A deliberately broken view fails the run with `ok:false` and names that screen. |
 | First-run setup | `setup:status` returned live data on this PC: Ollama reachable in 27 ms with `qwen3:1.7b` and `qwen3:4b-q4_K_M` installed, the configured model present, and no cloud key. The recognizer probe returned the installed `en-US` recognizer, and the Setup screen rendered 1140 characters in the smoke run. The checklist, the pull stream and the settings flag are unit-tested. |
 | Install path | `postinstall`, `prestart` and `presmoke` all run `scripts/ensure-electron.cjs`; with the binary hidden it reports `binary missing` and `--check` exits 1, with the binary present it reports `ready` and downloads nothing. `npm start` and `npm run smoke` both still launch after the change. |

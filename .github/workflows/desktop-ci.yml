@@ -26,7 +26,7 @@ jobs:
   windows:
     name: Unit tests, smoke test, and installer
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     steps:
       - name: Check out the repository
@@ -52,7 +52,6 @@ jobs:
         run: npm run dist
 
       - name: Upload the installer
-        if: success()
         uses: actions/upload-artifact@v7
         with:
           name: aura-desktop-installer-${{ github.sha }}

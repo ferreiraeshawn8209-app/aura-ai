@@ -1,3 +1,17 @@
+## 2026-11-26 (j) — Conversation behaviour is now tested; probe and CI tightened
+
+- **Problem.** The smoke probe only proved the Conversation screen draws, so three renderer defects (markdown lost
+  when a reply completed, "Stopped." shown twice, no fallback chip) had no automated coverage. The probe also
+  carried waits and checks that measured nothing new.
+- **Change.** New `desktop/test/chat-turn.test.cjs` boots the real renderer in jsdom against a stub bridge whose
+  `chat.send` replays a scripted turn, and asserts all three behaviours; `jsdom` is a devDependency. The probe lost
+  its 500 ms pre-wait, its trailing dashboard click and 300 ms wait, and the `bodyCharacters`/`renderedViews` checks
+  that the per-view check already implies. CI timeout 45 → 30 minutes and the redundant `if: success()` was dropped.
+- **Verified.** `npm test` 88/88 (4 new); `npm run smoke` `ok:true`, 7 screens, no page errors; the smoke
+  deliberate-break still yields `ok:false` naming `tools` and exit 1; reintroducing all three defects fails all
+  three new subtests with exit 1. Not verified: the stub bypasses `ipc.cjs`/`agent.cjs`, jsdom is not Chromium, and
+  the CI workflow still has not run on a GitHub runner.
+
 ## 2026-11-25 (i) — Desktop first-run setup
 
 - **Problem.** A fresh install could fail on the first message: the configured Ollama model may not be pulled and

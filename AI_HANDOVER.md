@@ -1,3 +1,62 @@
+## Desktop conversation behaviour test; smoke probe and CI tightened — 2026-11-26 (j)
+
+Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,
+nothing was pushed, and no installer was built.
+
+### Task
+
+Two parts. First, review the six-screen smoke probe and the desktop CI workflow with fresh eyes, removing
+redundant waits and checks while keeping the probe green and its deliberate-break failure path intact. Second,
+the probe only proves the Conversation screen draws: add a test that drives a scripted chat turn with a stubbed
+provider and asserts markdown-on-completion, the duplicate "Stopped." and the fallback chip.
+
+### Changes
+
+- `desktop/test/chat-turn.test.cjs` (new, one test with three subtests) — boots the real renderer (`app.js`,
+  `api.js`, `views/chat.js`) in jsdom with `window.aura` replaced by a stub whose `chat.send` replays a scripted
+  event stream. It types into `#chat-input`, clicks Send/Stop, and asserts on the resulting DOM. Because
+  `desktop/` is a CommonJS package, the renderer is copied to a temp folder with `{"type":"module"}` so Node can
+  load it as ES modules. The 15 s status-bar interval is stubbed out for the test and restored, otherwise the
+  interval outlives the window and the test process never exits.
+- `desktop/package.json` — `jsdom` `^31.0.1` as a devDependency (test only, no runtime change, no lock file added).
+- `desktop/electron/main.cjs` — probe simplifications: dropped the 500 ms settling wait before the navigation read
+  (the per-view wait already covers boot attaching the handlers), dropped the trailing dashboard click and its
+  300 ms wait (nothing is measured after the loop), and removed `bodyCharacters` and `renderedViews` from the
+  result and the pass condition, because the per-view check (every screen rendered, at least 40 characters, no
+  render notice) already implies both.
+- `.github/workflows/desktop-ci.yml` — job timeout 45 → 30 minutes; dropped the redundant `if: success()` on the
+  artifact upload, which is already the default.
+
+### What the new test covers
+
+| Subtest | Assertion |
+| --- | --- |
+| Markdown on completion | While the deltas are arriving the reply is plain text (`**Bold** and \`code\``, no `<strong>`/`<code>`); after `done` the same node contains `<strong>Bold</strong>` and `<code>code</code>`, no longer carries `data-streaming`, and its meta line names the provider. |
+| One "Stopped." | Clicking Stop calls `chat.stop` with the turn's request id; after `cancelled` the workspace contains the string "Stopped." exactly once, there is no extra `.notice--warn`, the status line is `Ready`, and Send is back while Stop is hidden. |
+| Fallback chip | A turn whose result carries `fellBack: true` leaves `Route: OpenRouter (fallback)` and `Model: openai/gpt-4o-mini` in the status bar; the next local turn shows `Route: Local Ollama` with no "fallback". |
+
+### Checks actually run
+
+| Check | Result |
+| --- | --- |
+| `node --check desktop/electron/main.cjs` | clean |
+| `node --test test/chat-turn.test.cjs` | 4 tests (1 parent + 3 subtests), 4 pass, 0 fail, 4.4 s, process exits on its own |
+| `npm test` | 88 tests, 88 pass, 0 fail |
+| `npm run smoke` | `ok:true`, exit 0; 7 screens (191–1970 characters), `pageErrors: []`, 12 bridge namespaces |
+| Deliberate break, smoke | throwing in `renderTools` → `ok:false`, `error: "tools: This screen failed to render: smoke probe check"`, exit 1; restored with `git checkout`, then green again |
+| Deliberate break, chat-turn | all three defects reintroduced (markdown → `textContent`, unconditional `chatError`, `(fallback)` removed) → all three subtests failed, exit 1, the "Stopped." assertion reporting it appeared 2 times; restored with `git checkout` |
+| Desktop CI workflow | Edited; still never run on a GitHub runner |
+
+### Not verified
+
+- The stub sits at the bridge (`window.aura`), so `ipc.cjs`, `agent.cjs` and `providers.cjs` are not in this test's
+  loop; their own unit tests still cover them.
+- jsdom is not Chromium: the test proves the renderer's logic and DOM output, not CSS, layout or real Electron
+  behaviour. `npm run smoke` still covers the real Electron render.
+- The three behaviours were only ever seen through this stub and the earlier manual review; no live provider turn
+  was driven through the screen.
+- No installer rebuild, no push.
+
 ## Desktop first-run setup: model pull, key pointer, recognizer and voice checks — 2026-11-25 (i)
 
 Branch `feature/desktop-app` @ `4ef147c`. Committed with this entry; nothing under `android/` or `app/` was

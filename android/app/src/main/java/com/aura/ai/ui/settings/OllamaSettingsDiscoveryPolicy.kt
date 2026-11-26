@@ -3,6 +3,7 @@ package com.aura.ai.ui.settings
 import java.net.URI
 import java.util.Locale
 import com.aura.ai.data.settings.AiProvider
+import com.aura.ai.data.settings.PreferredLocalModel
 import com.aura.ai.data.remote.ollama.OllamaEndpointPolicy
 import com.aura.ai.data.remote.ollama.OllamaEndpointValidation
 import com.aura.ai.data.remote.ollama.OllamaPhysicalDeviceAddressRecoveryPolicy
@@ -22,19 +23,28 @@ internal object OllamaSettingsDiscoveryPolicy {
             (provider == AiProvider.OLLAMA || hasSavedLocalModel)
 }
 
-/** Keep a user's installed-model choice, otherwise prefer the small Qwen model. */
+/**
+ * Keep a user's installed-model choice and never substitute another model for it.
+ *
+ * A saved model the PC no longer lists resolves to null, which callers must surface as a missing
+ * model. The only automatic choice is the initial one: with nothing saved, prefer WizardLM when
+ * the PC lists it, otherwise the first installed model so a fresh install still has a route.
+ */
 internal object OllamaModelSelectionPolicy {
     fun resolve(models: List<OllamaModel>, savedModel: String?): String? {
         val requested = savedModel?.trim()?.takeIf(String::isNotBlank)
-        return requested?.let { saved ->
-            models.firstOrNull { it.name.equals(saved, ignoreCase = true) }?.name
-                ?: MODEL_ALIASES[saved.lowercase(Locale.ROOT)]?.let { alias ->
+        if (requested != null) {
+            return models.firstOrNull { it.name.equals(requested, ignoreCase = true) }?.name
+                ?: MODEL_ALIASES[requested.lowercase(Locale.ROOT)]?.let { alias ->
                     models.firstOrNull { it.name.equals(alias, ignoreCase = true) }?.name
                 }
         }
-            ?: models.firstOrNull { it.name.equals(DEFAULT_MODEL, ignoreCase = true) }?.name
+        return models.firstOrNull { it.name.equals(PreferredLocalModel.TAG, ignoreCase = true) }?.name
             ?: models.firstOrNull()?.name
     }
+
+    /** The tag the PC actually lists, used to explain a missing model without guessing. */
+    fun installedNames(models: List<OllamaModel>): List<String> = models.map { it.name }
 
     fun isAvailable(models: List<OllamaModel>, selectedModel: String?): Boolean {
         val requested = selectedModel?.trim()?.takeIf(String::isNotBlank) ?: return false
@@ -43,7 +53,7 @@ internal object OllamaModelSelectionPolicy {
         return models.any { it.name.equals(alias, ignoreCase = true) }
     }
 
-    private const val DEFAULT_MODEL = "qwen3:1.7b"
+
     private val MODEL_ALIASES = mapOf("qwen3:4b" to "qwen3:4b-q4_k_m")
 }
 
@@ -67,11 +77,28 @@ internal object OllamaLocalChatStatusPolicy {
             ?: "Choose an installed model above to use local chat on your PC."
     }
 
-    fun missingModelMessage(baseUrl: String, selectedModel: String?): String {
+    fun missingModelMessage(
+        baseUrl: String,
+        selectedModel: String?,
+        installedModels: List<String> = emptyList(),
+    ): String {
         val selected = selectedModel?.trim()?.takeIf(String::isNotBlank)
         val modelDetail = selected?.let { "did not list the saved model $it" }
             ?: "returned an empty model list"
-        return "Aura reached Ollama at $baseUrl, but it $modelDetail. On Windows, the default model folder is ${OllamaWindowsModelLocationGuidance.DEFAULT_PATH}. Open ${OllamaWindowsModelLocationGuidance.SETTINGS_LABEL} and select the folder that already contains your models, then tap Refresh. If you change that folder, ${OllamaWindowsModelLocationGuidance.SAFE_RESTART} before refreshing. For phone access, pair the phone with Aura on this PC and use Start local server on paired PC. Aura did not delete the model files."
+        val installed = installedModels
+            .filter(String::isNotBlank)
+            .distinct()
+            .take(6)
+            .takeIf(List<String>::isNotEmpty)
+            ?.joinToString(", ")
+            ?.let { " The PC lists: $it." }
+            .orEmpty()
+        val preferred = if (selected != null && PreferredLocalModel.isPreferred(selected)) {
+            " ${PreferredLocalModel.DISPLAY_NAME} (${PreferredLocalModel.TAG}) is the model Aura is configured to use. Install it on the PC from Aura's Setup screen, or choose a different installed model in Settings. Aura did not switch models on its own."
+        } else {
+            " Aura did not switch models on its own."
+        }
+        return "Aura reached Ollama at $baseUrl, but it $modelDetail.$installed$preferred On Windows, the default model folder is ${OllamaWindowsModelLocationGuidance.DEFAULT_PATH}. Open ${OllamaWindowsModelLocationGuidance.SETTINGS_LABEL} and select the folder that already contains your models, then tap Refresh. If you change that folder, ${OllamaWindowsModelLocationGuidance.SAFE_RESTART} before refreshing. For phone access, pair the phone with Aura on this PC and use Start local server on paired PC. Aura did not delete the model files."
     }
 }
 

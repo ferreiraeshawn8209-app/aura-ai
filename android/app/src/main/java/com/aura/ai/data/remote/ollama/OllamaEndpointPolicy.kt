@@ -60,6 +60,15 @@ object OllamaEndpointPolicy {
                 "10.0.2.2 only works in an Android emulator. On a physical phone, enter the PC's Wi-Fi IP address.",
             )
         }
+        // Ollama has no sign-in of its own, so Aura only ever sends inference to a private
+        // address: the PC's Wi-Fi IPv4 or its Tailscale 100.64/10 address. A public host would be
+        // an unauthenticated inference endpoint on the internet, which this app refuses to use.
+        val emulatorHost = isAndroidEmulator && host == "10.0.2.2"
+        if (!emulatorHost && !PrivateNetworkAddressPolicy.isPrivateIpv4(host)) {
+            return OllamaEndpointValidation.Invalid(
+                "Enter the PC's private Wi-Fi or Tailscale IPv4 address. Aura will not connect to a public Ollama server, because that server has no sign-in.",
+            )
+        }
         if (uri.port == 0 || uri.port > 65535) {
             return OllamaEndpointValidation.Invalid("The port must be between 1 and 65535.")
         }

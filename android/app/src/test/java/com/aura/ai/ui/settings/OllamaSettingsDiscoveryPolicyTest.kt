@@ -2,6 +2,7 @@ package com.aura.ai.ui.settings
 
 import com.aura.ai.data.remote.ollama.OllamaModel
 import com.aura.ai.data.settings.AiProvider
+import com.aura.ai.data.settings.PreferredLocalModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -85,10 +86,39 @@ class OllamaSettingsDiscoveryPolicyTest {
     }
 
     @Test
-    fun modelRefreshPrefersTheSmallerQwenWhenTheSavedChoiceIsGone() {
+    fun modelRefreshDoesNotSubstituteAnotherInstalledModelForAMissingChoice() {
         val models = listOf(OllamaModel("qwen3:4b-q4_K_M"), OllamaModel("qwen3:1.7b"))
 
-        assertEquals("qwen3:1.7b", OllamaModelSelectionPolicy.resolve(models, "removed-model"))
+        assertEquals(null, OllamaModelSelectionPolicy.resolve(models, "removed-model"))
+    }
+
+    @Test
+    fun modelRefreshPrefersWizardLmWhenNothingWasSaved() {
+        val models = listOf(OllamaModel("qwen3:1.7b"), OllamaModel(PreferredLocalModel.TAG))
+
+        assertEquals(PreferredLocalModel.TAG, OllamaModelSelectionPolicy.resolve(models, null))
+    }
+
+    @Test
+    fun modelRefreshKeepsADeliberateChoiceOverThePreferredModel() {
+        val models = listOf(OllamaModel("qwen3:1.7b"), OllamaModel(PreferredLocalModel.TAG))
+
+        assertEquals("qwen3:1.7b", OllamaModelSelectionPolicy.resolve(models, "qwen3:1.7b"))
+    }
+
+    @Test
+    fun missingPreferredModelIsNamedAndAuraSaysItDidNotSwitch() {
+        val message = OllamaLocalChatStatusPolicy.missingModelMessage(
+            baseUrl = "http://192.168.8.18:11434",
+            selectedModel = PreferredLocalModel.TAG,
+            installedModels = listOf("qwen3:1.7b", "qwen3:4b-q4_K_M"),
+        )
+
+        assertTrue(message.contains("did not list the saved model ${PreferredLocalModel.TAG}"))
+        assertTrue(message.contains("The PC lists: qwen3:1.7b, qwen3:4b-q4_K_M."))
+        assertTrue(message.contains(PreferredLocalModel.DISPLAY_NAME))
+        assertTrue(message.contains("did not switch models on its own"))
+        assertFalse(message.contains("switched to the installed"))
     }
 
     @Test

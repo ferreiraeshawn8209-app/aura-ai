@@ -61,7 +61,7 @@ data class T1000Settings(
     companion object {
         val DEFAULT_AI_PROVIDER = AiProvider.OLLAMA
         const val DEFAULT_OLLAMA_URL = OllamaPhysicalDeviceAddressRecoveryPolicy.DEFAULT_LAN_OLLAMA_URL
-        const val DEFAULT_OLLAMA_MODEL = "qwen3:1.7b"
+        const val DEFAULT_OLLAMA_MODEL = PreferredLocalModel.TAG
         const val EMULATOR_OLLAMA_URL = "http://10.0.2.2:11434"
         const val DEFAULT_CLOUD_URL = "https://openrouter.ai/api/v1"
         const val DEFAULT_OLLAMA_CLOUD_URL = "https://ollama.com"

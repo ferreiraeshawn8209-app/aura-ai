@@ -22,15 +22,30 @@ class OllamaEndpointPolicyTest {
     }
 
     @Test
-    fun acceptsSecureServerRoot() {
-        assertEquals(
-            OllamaEndpointValidation.Valid("https://ollama.example:11434"),
-            OllamaEndpointPolicy.validate("https://ollama.example:11434"),
-        )
-        assertEquals(
-            OllamaEndpointValidation.Valid("https://ollama.example"),
-            OllamaEndpointPolicy.validate("https://ollama.example"),
-        )
+    fun refusesPublicHostsBecauseOllamaHasNoSignIn() {
+        listOf(
+            "https://ollama.example:11434",
+            "https://ollama.example",
+            "http://203.0.113.10:11434",
+        ).forEach { address ->
+            val result = OllamaEndpointPolicy.validate(address)
+
+            assertTrue("$address should be refused", result is OllamaEndpointValidation.Invalid)
+            assertTrue((result as OllamaEndpointValidation.Invalid).message.contains("public Ollama server"))
+        }
+    }
+
+    @Test
+    fun acceptsPrivateLanAndTailscaleAddresses() {
+        listOf(
+            "http://192.168.1.20:11434",
+            "http://10.1.2.3:11434",
+            "http://172.16.5.4:11434",
+            "http://100.101.102.103:11434",
+            "https://192.168.1.20:11434",
+        ).forEach { address ->
+            assertEquals(OllamaEndpointValidation.Valid(address), OllamaEndpointPolicy.validate(address))
+        }
     }
 
     @Test

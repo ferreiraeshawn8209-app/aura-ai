@@ -1,3 +1,14 @@
+## 2026-11-26 (o) — The WizardLM change is now committed, hunk by hunk
+
+The files from (n) also carry unrelated uncommitted work, so this commit contains only the part
+that does not depend on it: `PreferredLocalModel`, the `DEFAULT_OLLAMA_MODEL` line, the
+no-substitution discovery policy and its message, the private-network Ollama guard, the
+`lastResponseLabel` field and its one-line UI, plus their tests. `PrivateNetworkAddressPolicy.kt`
+was included because the guard cannot compile without it. `ChatViewModel.kt` is **not** committed:
+its WizardLM lines call helpers from the uncommitted routing rework, so staging them alone would
+break the build. Until that file lands, the committed tree still auto-switches models at runtime.
+Verified by staged-diff review and a symbol-closure audit; **not** compiled on its own.
+
 ## 2026-11-26 (n) — Android prefers WizardLM and never swaps models silently
 
 - **Problem.** The Android app defaulted to Qwen 3 1.7B, and when the saved model was missing it saved

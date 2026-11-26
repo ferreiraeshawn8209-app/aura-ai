@@ -1,3 +1,51 @@
+## Hunk-scoped commit of the Android WizardLM change — 2026-11-26 (o)
+
+Committed only the part of entry (n) that is independent of the large unrelated uncommitted work
+sitting in the same files. Nothing was staged wholesale; `ChatScreen.kt`, `OllamaEndpointPolicy.kt`
+and `SettingsRepository.kt` were staged with hand-selected hunks applied to the index
+(`git apply --cached`), so the other sessions' edits stay in the working tree and out of the commit.
+
+### In the commit
+
+| File | What |
+| --- | --- |
+| `data/settings/PreferredLocalModel.kt` (new) | Verified WizardLM identity: tag, display name, source repo/file, 4,081,009,920 bytes, SHA-256, legacy Qwen tag, `isPreferred`, `adoptInstalled`. |
+| `data/settings/SettingsRepository.kt` | One line: `DEFAULT_OLLAMA_MODEL = PreferredLocalModel.TAG` (was `"qwen3:1.7b"`). |
+| `ui/settings/OllamaSettingsDiscoveryPolicy.kt` | `resolve()` returns null for a saved-but-missing model instead of substituting; prefers WizardLM only when nothing was saved; `installedNames()`; `missingModelMessage` takes the installed list, names the model and says Aura did not switch. |
+| `data/remote/ollama/OllamaEndpointPolicy.kt` | One hunk: refuses public hosts for local Ollama because it has no sign-in. |
+| `data/remote/ollama/PrivateNetworkAddressPolicy.kt` (new) | **Required dependency, not written in this task** (dated 2026-11-22): the shared private-IPv4 check the guard above calls, including Tailscale 100.64/10. Included because the guard cannot compile without it. |
+| `ui/chat/ChatUiState.kt` | `lastResponseLabel` field. |
+| `ui/chat/ChatScreen.kt` | One hunk: renders the "Last reply · provider · model" line. |
+| `test/.../OllamaSettingsDiscoveryPolicyTest.kt`, `test/.../OllamaEndpointPolicyTest.kt` | The no-substitution, WizardLM-preference, missing-model-message and public-host-refusal tests. |
+
+### Deliberately left uncommitted (still in the working tree)
+
+- `ui/chat/ChatViewModel.kt` — the behaviour change (no auto-switch, last-reply label, installed list
+  in the missing-model message). Every one of those lines calls helpers introduced by the unrelated
+  routing rework in the same file (`providerLabel`, `ProviderFallbackPolicy.configuredModels`,
+  `AiProvider.LM_STUDIO`/`AUTOMATIC`). Staging them alone would either not compile or drag that
+  rework in. **So the committed tree changes the default and the discovery policy, but the chat
+  view model still auto-switches until this file is committed.**
+- `test/.../ChatViewModelTest.kt` — its missing-model test asserts the behaviour above, so committing
+  it would commit a failing test.
+- `test/.../T1000SettingsDefaultsTest.kt` — mixes this change with the `AUTOMATIC` provider default
+  from the other work.
+- `test/.../ActiveProviderPolicyTest.kt` (untracked) — pre-existing file (policy dated 2026-11-20)
+  that this task only appended to.
+- Everything else in `git status`: unchanged by this task and untouched.
+
+### Verification
+
+- Staged hunks reviewed with `git diff --cached`: they contain only the changes listed above.
+- The staged set was audited for closure — every symbol the committed code references
+  (`PreferredLocalModel.TAG`, `PrivateNetworkAddressPolicy.isPrivateIpv4`, `lastResponseLabel`, the
+  three-argument `missingModelMessage`) is itself staged, and `assertTrue` was already imported in
+  the endpoint test at HEAD.
+- **No Gradle build was run against the committed tree.** The earlier 125-test run covered the
+  working tree, not this subset, so the commit is statically checked, not compiled. Run
+  `:app:compileDebugKotlin` (or the affected unit tests) on a clean checkout of this commit before
+  relying on it.
+
 ## Android client for WizardLM on the PC — 2026-11-26 (n)
 
 Branch `feature/desktop-app`, remote `origin` = `https://github.com/ferreiraeshawn8209-app/aura-ai.git`.

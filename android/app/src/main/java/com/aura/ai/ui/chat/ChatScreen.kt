@@ -345,6 +345,17 @@ fun ChatScreen(
             Text(label)
         }
 
+        state.lastResponseLabel?.let { label ->
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+        }
+
         if (state.wakeWordEnabled) {
             HandsFreeStatus(
                 state = state.voiceState,

@@ -40,6 +40,8 @@ data class ChatUiState(
     val historyLoaded: Boolean = false,
     val modelReady: Boolean = false,
     val modelName: String? = null,
+    /** Provider and model that actually answered the most recent reply. */
+    val lastResponseLabel: String? = null,
     val localOllamaConnectionStatus: LocalOllamaConnectionStatus = LocalOllamaConnectionStatus.NOT_SELECTED,
     val cloudFallbackConfigured: Boolean = false,
     val wakeWordEnabled: Boolean = false,

@@ -1,3 +1,51 @@
+## Desktop Setup: leaving mid-pull always cancels, unused progress state removed — 2026-11-26 (k)
+
+Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,
+nothing was pushed, and no installer was built.
+
+### Task
+
+In the desktop Setup screen, remove the unused `progressNote` state and make leaving the screen mid-pull
+reliably stop the download even if no progress event has arrived yet, keeping the existing behaviour and tests
+intact.
+
+### Changes
+
+- `desktop/src/renderer/views/setup.js` — `progressNote` removed: it was written by `setProgress`, cleared by
+  `hideProgress` and never read. New `newPullId()` (`crypto.randomUUID`, with a timestamp/random fallback) gives
+  the pull its id at the moment **Pull model** is pressed, and `pullModel(model, pulling.requestId)` passes it,
+  so the cleanup that already ran when leaving the screen always has an id to cancel with. The old code only
+  learned the id from the first `setup:pullProgress` event, which is why an immediate exit left the download
+  running. A progress event reporting a different id is still adopted, for the case where the main process
+  replaced one it did not accept.
+- `desktop/electron/ipc.cjs` — `providers:pullModel` accepts the renderer's id when it matches
+  `[a-zA-Z0-9_-]{8,64}` and is not already active, and generates its own otherwise. `ACTIVE_PULLS` is filled
+  synchronously before the handler's first `await`, and IPC from one renderer is delivered in order, so a cancel
+  sent after the pull has been requested always finds the controller.
+- `desktop/electron/preload.cjs`, `desktop/src/renderer/api.js` — `pullModel(model, requestId)` forwards the id.
+- `desktop/test/setup-view.test.cjs` (new, 1 test) — loads the real Setup view in jsdom with a stub bridge whose
+  `pullModel` never settles; asserts that leaving with no pull in flight cancels nothing, then that leaving while
+  a pull is in flight and no progress event has been sent calls `cancelPull` with the id the screen passed to
+  `pullModel`.
+- `desktop/README.md` — test section and the verified table updated (89 tests).
+
+### Checks actually run
+
+| Check | Result |
+| --- | --- |
+| `node --check electron/ipc.cjs`, `node --check electron/preload.cjs` | clean |
+| `node --test test/setup-view.test.cjs` | 1 test, 1 pass, 0 fail, 4.6 s |
+| `npm test` | 89 tests, 89 pass, 0 fail |
+| `npm run smoke` | `ok:true`, exit 0; Setup screen 795 characters, no page errors |
+| Deliberate break | `requestId: newPullId()` → `requestId: ''` made the new test fail with "the screen must know the pull id before any progress event" and exit 1; restored from a copy and the suite returned green |
+
+### Not verified
+
+- The IPC side is not unit-tested (`npm test` has no Electron): the id-acceptance branch, the duplicate-id
+  replacement and the cancel-after-request ordering are reasoned from the code, not exercised.
+- No real pull was started or stopped, and no model was downloaded; the stub `pullModel` never settles, so the
+  test covers the leave-and-cancel path only.
+
 ## Desktop conversation behaviour test; smoke probe and CI tightened — 2026-11-26 (j)
 
 Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,

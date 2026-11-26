@@ -3,6 +3,19 @@ import { escapeHtml, toast } from '../ui.js'
 
 const TEST_PHRASE = 'Aura is ready. Say yo, yo, yo when you want me.'
 
+/**
+ * A pull id the screen owns from the moment Pull is pressed.
+ *
+ * The main process accepts it and echoes it back, but the screen no longer has to wait for the first
+ * progress event to learn it, so leaving the screen can stop a download that has not reported yet.
+ */
+function newPullId() {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `pull-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  )
+}
+
 function recognizerLabel(entry) {
   if (typeof entry === 'string') return entry
   return entry?.description || entry?.name || entry?.culture || entry?.id || JSON.stringify(entry)
@@ -19,7 +32,6 @@ export function renderSetup(container, ctx) {
   let disposed = false
   let status = null
   let pulling = null
-  let progressNote = ''
 
   container.innerHTML = `
     <div class="view-head">
@@ -102,7 +114,6 @@ export function renderSetup(container, ctx) {
   }
 
   const setProgress = (text) => {
-    progressNote = text
     const bar = node('setup-progress-bar')
     const wrap = node('setup-progress')
     const label = node('setup-progress-text')
@@ -122,7 +133,6 @@ export function renderSetup(container, ctx) {
       label.hidden = true
       label.textContent = ''
     }
-    progressNote = ''
   }
 
   const togglePullButtons = () => {
@@ -214,12 +224,12 @@ export function renderSetup(container, ctx) {
       toast('Choose a local model in Settings first.', 'warn')
       return
     }
-    pulling = { model, requestId: '', percent: 0 }
+    pulling = { model, requestId: newPullId(), percent: 0 }
     setProgress('Starting the pull…')
     togglePullButtons()
     let result
     try {
-      result = await api.providers.pullModel(model)
+      result = await api.providers.pullModel(model, pulling.requestId)
     } catch (error) {
       result = { ok: false, error: error.message }
     }
@@ -303,6 +313,7 @@ export function renderSetup(container, ctx) {
 
   const unsubscribe = api.providers.onPullProgress((event) => {
     if (!pulling || event.model !== pulling.model) return
+    // The main process may replace an id it did not accept, so adopt the one it reports.
     if (event.requestId) pulling.requestId = event.requestId
     const total = Number(event.total) || 0
     const completed = Number(event.completed) || 0

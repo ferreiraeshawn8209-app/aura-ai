@@ -38,7 +38,7 @@ contextBridge.exposeInMainWorld('aura', {
     localModels: () => invoke('providers:localModels'),
     cloudModels: () => invoke('providers:cloudModels'),
     elevenLabsVoices: () => invoke('providers:elevenLabsVoices'),
-    pullModel: (model) => invoke('providers:pullModel', { model }),
+    pullModel: (model, requestId) => invoke('providers:pullModel', { model, requestId }),
     cancelPull: (requestId) => invoke('providers:cancelPull', requestId),
     onPullProgress: subscribe('setup:pullProgress'),
   },

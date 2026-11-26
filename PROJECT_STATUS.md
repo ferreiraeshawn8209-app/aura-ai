@@ -1,3 +1,16 @@
+## 2026-11-26 (k) — Desktop Setup: leaving mid-pull always stops the download
+
+- **Problem.** The Setup screen learned a pull's request id only from its first `setup:pullProgress` event, so
+  leaving the screen before that event arrived never called `cancelPull` and the download kept running. The
+  screen also carried a `progressNote` variable that was written and cleared but never read.
+- **Change.** `views/setup.js` now creates the id when Pull is pressed (`newPullId()`, `crypto.randomUUID` with a
+  fallback), passes it to `pullModel`, and the existing leave-screen cleanup cancels with it; `progressNote` is
+  gone. `ipc.cjs` accepts the renderer's id when it is well formed and unused, otherwise generates its own, and
+  `preload.cjs` / `api.js` forward it. New `desktop/test/setup-view.test.cjs` drives the real view in jsdom.
+- **Verified.** `npm test` 89/89 (1 new); `npm run smoke` `ok:true` with Setup rendering; setting the id back to
+  `''` makes the new test fail. Not verified: the IPC id-acceptance branch and the cancel ordering are not
+  unit-tested (no Electron in `npm test`), and no real model pull was started or stopped.
+
 ## 2026-11-26 (j) — Conversation behaviour is now tested; probe and CI tightened
 
 - **Problem.** The smoke probe only proved the Conversation screen draws, so three renderer defects (markdown lost

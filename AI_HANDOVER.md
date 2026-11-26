@@ -1,3 +1,103 @@
+## Android client for WizardLM on the PC — 2026-11-26 (n)
+
+Branch `feature/desktop-app`, remote `origin` = `https://github.com/ferreiraeshawn8209-app/aura-ai.git`.
+**The Android code below is deliberately not committed.** Those files already held substantial
+uncommitted work from earlier sessions (`SettingsRepository.kt` +137 lines, `ChatScreen.kt` +152 lines,
+`ChatViewModel.kt` 132 changed against HEAD), so staging those paths would have mixed another session's
+work into this task. Only this handover and `PROJECT_STATUS.md` are committed. Nothing was pushed, no
+APK was built, and nothing was installed.
+
+### Task
+
+Connect the HONOR 90 Lite (Dimensity 6020, 8 GB RAM, 256 GB) to WizardLM Uncensored on the Windows PC,
+prioritising reliable remote inference, voice interaction, conversation continuity and connection
+recovery; investigate native execution but benchmark before enabling it; never substitute Qwen
+silently; always display the model that actually answered.
+
+### Model identity verified on 2026-11-26
+
+- `TheBloke/WizardLM-7B-uncensored-GGUF`, file `WizardLM-7B-uncensored.Q4_K_M.gguf`, **4,081,009,920
+  bytes**, SHA-256 `4280add7a95263033bfe6344f67eb96d78a2b265c20bd96f0445e0f5f1dc6baf` (the Hugging Face
+  LFS oid), quantised from `QuixiAI/WizardLM-7B-Uncensored` (Eric Hartford's repository; the old
+  `ehartford/WizardLM-7B-Uncensored` path redirects there). Licence `other` on the base card (a
+  Llama-derived model on the unfiltered WizardLM dataset); the GGUF repository ships no separate
+  licence file.
+- Ollama tag Aura uses: `wizardlm-uncensored:7b-q4_k_m`.
+
+### Changes (Android)
+
+- `data/settings/PreferredLocalModel.kt` (new) — tag, family, display name, source repo/file, exact
+  byte count and SHA-256, `isPreferred()`, and `adoptInstalled()` (adopts WizardLM only when the PC
+  lists it and the saved value is blank or the legacy Qwen default).
+- `data/settings/SettingsRepository.kt` — `DEFAULT_OLLAMA_MODEL` is now the WizardLM tag.
+- `ui/settings/OllamaSettingsDiscoveryPolicy.kt` — `OllamaModelSelectionPolicy.resolve()` returns null
+  for a saved model the PC does not list instead of substituting another model; it prefers WizardLM
+  only when nothing was saved; `missingModelMessage()` now names the model, lists the tags the PC does
+  have and says Aura did not switch models on its own.
+- `data/remote/ollama/OllamaEndpointPolicy.kt` — local Ollama must be a private IPv4 address (RFC1918
+  or Tailscale 100.64/10); loopback stays limited to the explicit ADB tunnel; public hosts are refused
+  because Ollama has no sign-in.
+- `ui/chat/ChatViewModel.kt` — removed the automatic switch to another installed model; kept alias
+  canonicalisation (`qwen3:4b` → `qwen3:4b-q4_K_M`, the same model); passes the installed list into the
+  missing-model message; exposes the provider/model that actually answered.
+- `ui/chat/ChatUiState.kt`, `ui/chat/ChatScreen.kt` — a "Last reply · provider · model" line, so a cloud
+  fallback is never presented as the PC model.
+- Tests updated: `T1000SettingsDefaultsTest`, `OllamaSettingsDiscoveryPolicyTest`,
+  `OllamaEndpointPolicyTest`, `ChatViewModelTest`, `ActiveProviderPolicyTest`.
+
+### Checks actually run
+
+| Check | Result |
+| --- | --- |
+| `./gradlew :app:testDebugUnitTest --tests "com.aura.ai.data.settings.*" --tests "com.aura.ai.data.remote.ollama.OllamaEndpointPolicyTest" --tests "com.aura.ai.ui.chat.ChatViewModelTest" --tests "com.aura.ai.ui.settings.OllamaSettingsDiscoveryPolicyTest"` | BUILD SUCCESSFUL, EXIT 0, 8m21s; **15 suites / 125 tests / 0 failures / 0 errors** |
+| Earlier broader run including every `com.aura.ai.data.remote.ollama.*` suite | 168 tests, 4 failed (3 of them expected the old Qwen default, 1 was a bad assertion in the new test), all fixed and rerun green above |
+| First attempt | failed on a Gradle file-lock race with a daemon left by a killed run (`Unable to delete ... kotlin-classes/debug`), not a code error; `gradlew --stop` then a clean rerun |
+
+### Not verified
+
+- **No Android device is attached** (`adb devices` is empty): nothing was installed, rendered, spoken or
+  measured on the HONOR 90 Lite. Voice, LAN pairing, ADB-tunnel recovery and battery/heat behaviour are
+  code-level only.
+- **The PC does not have WizardLM installed.** Only a 61 MB partial download sits at
+  `%APPDATA%\Aura T1000\models\WizardLM-7B-uncensored.Q4_K_M.gguf` (the download was stopped when the
+  desktop work was paused). No request to WizardLM has ever succeeded from any client.
+- The private-network restriction removes plain-domain/`https://host` endpoints that the earlier tests
+  accepted; that is deliberate, and no real proxy endpoint was tested.
+
+### Native WizardLM on the phone — investigated, not enabled
+
+- Weights are 4.081 GB. A Llama-2-7B-class KV cache at 4k context is about 2 GB (32 layers × 32 heads ×
+  128 dim × 2 for K/V × 2 bytes × 4096 tokens), so the process needs roughly 6 GB resident. On an 8 GB
+  phone with ~3–4 GB typically available to apps, Android's low-memory killer would reclaim it or the
+  device would thrash.
+- Dimensity 6020 is 2× Cortex-A76 2.2 GHz + 6× Cortex-A55; CPU-only 7B Q4 throughput is expected in the
+  low single-digit tokens/s at best.
+- Conclusion: remote-only for now. If it is ever attempted: mmap, a smaller quant, ≤2k context, a
+  Vulkan/Mali-G57 backend, and measure RSS, tokens/s, thermal-zone temperature and mAh per 100 tokens
+  **on the device** before enabling anything. None of those measurements exist yet.
+
+### Connection security
+
+Ollama has no authentication of its own, so Android now refuses any non-private endpoint and only talks
+over the private LAN/Tailscale address or the user-started ADB tunnel. The authenticated PC agent
+(port 3002, bearer pairing code) remains the only authenticated LAN surface; inference still goes to
+Ollama directly, which is why the address restriction matters.
+
+### Pending from the interrupted desktop turn
+
+- `desktop/electron/local-model.cjs` (new, not referenced by anything) and `desktop/.gitignore`
+  (`.models/`) are uncommitted. The desktop default model is still Qwen and the installer is not wired
+  into IPC or the Setup screen. The 61 MB partial GGUF can be resumed to finish the install.
+
+### Next steps
+
+1. Finish the 4 GB download on the PC, import it with `ollama create` under the tag, and confirm one
+   real reply before calling it active.
+2. On the phone: pair, build and install a debug APK (owner approval for that exact build is still
+   required), then test LAN chat, voice, airplane-mode recovery and the tunnel.
+3. Only then consider an authenticated streaming inference proxy on the PC agent instead of direct
+   Ollama over the LAN.
+
 ## Real Ollama pull from Setup, stopped mid-download — 2026-11-26 (m)
 
 Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,

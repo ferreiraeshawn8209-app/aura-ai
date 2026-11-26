@@ -1,3 +1,23 @@
+## 2026-11-26 (n) — Android prefers WizardLM and never swaps models silently
+
+- **Problem.** The Android app defaulted to Qwen 3 1.7B, and when the saved model was missing it saved
+  and used another installed model behind a one-line banner. Its Ollama endpoint validator also accepted
+  public hosts, which would have pointed an unauthenticated inference server at the internet.
+- **Change.** New `PreferredLocalModel` holds the verified WizardLM identity (`TheBloke/WizardLM-7B-
+  uncensored-GGUF`, Q4_K_M, 4,081,009,920 bytes, SHA-256 `4280add7…dc6baf`, tag
+  `wizardlm-uncensored:7b-q4_k_m`); the local default is that tag. A saved-but-missing model now resolves
+  to null and is reported by name, with the PC's installed tags listed, instead of being replaced.
+  Endpoints must be private IPv4 (RFC1918 or Tailscale) or the explicit ADB-tunnel loopback. The chat
+  screen shows the provider/model that actually answered, so cloud fallback is visible.
+- **Verified.** `:app:testDebugUnitTest` over the affected suites: BUILD SUCCESSFUL, EXIT 0, **15 suites /
+  125 tests / 0 failures / 0 errors**. Main sources compile. **Not verified:** no device is attached, so
+  nothing was installed or exercised on the HONOR 90 Lite, and the PC has no WizardLM model yet (61 MB
+  partial download only), so no real reply has come from it.
+- **Commit state.** Android sources are left uncommitted because those files already carry unrelated
+  uncommitted work from earlier sessions; only the handover and this file are committed.
+- **Native 7B:** investigated and left disabled — ~4.1 GB weights plus ~2 GB KV cache at 4k context on an
+  8 GB phone, with a 2×A76 CPU; benchmark RSS, tokens/s, heat and battery on the device before enabling.
+
 ## 2026-11-26 (m) — A real model pull was started from Setup and stopped mid-download
 
 - **Problem.** Every earlier statement about the pull path was made against a stubbed `pullOllamaModel`; no download,

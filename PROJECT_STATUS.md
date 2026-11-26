@@ -1,3 +1,16 @@
+## 2026-11-26 (l) — The main process's pull id handling is tested, not only reasoned about
+
+- **Problem.** `ipc.cjs` accepts, refuses and cancels model pulls by id, but `npm test` runs without Electron, so
+  the id-acceptance and duplicate-id branches had only been read, never executed.
+- **Change.** New `desktop/test/ipc-pull.test.cjs` loads the real `ipc.cjs` against a stubbed `electron` module and
+  a stubbed `pullOllamaModel` that aborts like the real one, and covers: the pull runs under the renderer's id and
+  reports it back; a cancel sent before any progress event still stops it; a missing, malformed or already-running
+  id is refused rather than replaced, and is freed once that pull ends. Handler calls are guarded by a 1.5 s
+  timeout so a broken ordering fails instead of hanging the suite.
+- **Verified.** `npm test` 93/93 (4 new); `npm run smoke` `ok:true` with no page errors. Registering the controller
+  after an `await`, or removing the id check, each fails the new test with exit 1. Not verified: the real
+  `ipcMain`/`preload.cjs` wiring (Electron is stubbed), and no real model pull was started or stopped.
+
 ## 2026-11-26 (k) — Desktop Setup: leaving mid-pull always stops the download
 
 - **Problem.** The Setup screen learned a pull's request id only from its first `setup:pullProgress` event, so

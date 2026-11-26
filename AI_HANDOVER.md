@@ -1,3 +1,51 @@
+## Desktop main-process test for the pull id and cancel ordering — 2026-11-26 (l)
+
+Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,
+nothing was pushed, and no installer was built.
+
+### Task
+
+Add a main-process test for the pull id and cancel ordering in `ipc.cjs`, so the id-acceptance branch and the
+duplicate-id branch are exercised instead of only reasoned about. The request called it the duplicate-id
+*replacement*; entry (k) replaced that silent substitution with a refusal, so the test covers the refusal.
+
+### Changes
+
+- `desktop/test/ipc-pull.test.cjs` (new, 1 test + 3 subtests) — loads the real `electron/ipc.cjs` with
+  `require('electron')` replaced by a stub (no-op `shell`, and an `ipcMain.handle` that records the handlers), so
+  the registered `providers:pullModel` / `providers:cancelPull` handlers can be called directly. `providers.`
+  `pullOllamaModel` is replaced by a stub that stays pending until the test settles it and rejects with an
+  `AbortError` when its signal aborts, so no download and no socket is involved. Covers:
+  1. the pull runs under the renderer's id, the `starting` progress event carries that same id, and the result
+     echoes it;
+  2. a cancel sent with no `await` in between — before any progress event — still returns `{stopped:true}` and
+     aborts the download, which only holds because `ACTIVE_PULLS` is filled synchronously;
+  3. a missing, malformed (`short`, `has space`, 65 characters) or already-running id is refused with the
+     handler's own error instead of being replaced, the running download is not restarted, and the id is usable
+     again once that pull ends.
+  Every handler call is wrapped in `answer()`, which rejects after 1.5 s instead of leaving the runner waiting on
+  a promise that never settles. The first draft of this test hung for 295 s on the ordering break, which is what
+  prompted the guard; it now fails in about 2 s.
+- `desktop/README.md` — test row 89 → 93, and a row for the new main-process check.
+
+### Checks actually run
+
+| Check | Result |
+| --- | --- |
+| `node --test test/ipc-pull.test.cjs` | 4 tests, 4 pass, 0 fail |
+| `npm test` | 93 tests, 93 pass, 0 fail |
+| `npm run smoke` | `ok:true`, exit 0, 7 screens, `pageErrors: []` |
+| Deliberate break: `ACTIVE_PULLS.set` moved after an `await Promise.resolve()` | exit 1 in 2.0 s; "can be stopped before any progress event has been delivered" and "refuses an unusable id instead of replacing it" fail; restored from a copy and the suite returned green (93/93) |
+| Deliberate break: id check replaced with `if (false)` | exit 1; "refuses an unusable id instead of replacing it, and frees it afterwards" fails; restored from a copy and the suite returned green (93/93) |
+
+### Not verified
+
+- `electron` is stubbed, so the real `ipcMain` wiring and `preload.cjs` are still not exercised; only the
+  handler bodies are.
+- No real Ollama pull was started or stopped, and no model was downloaded.
+- The subtests share one registered handler set and the module-level `ACTIVE_PULLS`, as a running app does; each
+  subtest cancels or settles its own pull.
+
 ## Desktop Setup: leaving mid-pull always cancels, unused progress state removed — 2026-11-26 (k)
 
 Branch `feature/desktop-app`. Committed with this entry; nothing under `android/` or `app/` was touched,

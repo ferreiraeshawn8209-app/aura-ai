@@ -3,19 +3,6 @@ import { escapeHtml, toast } from '../ui.js'
 
 const TEST_PHRASE = 'Aura is ready. Say yo, yo, yo when you want me.'
 
-/**
- * A pull id the screen owns from the moment Pull is pressed.
- *
- * The main process accepts it and echoes it back, but the screen no longer has to wait for the first
- * progress event to learn it, so leaving the screen can stop a download that has not reported yet.
- */
-function newPullId() {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `pull-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  )
-}
-
 function recognizerLabel(entry) {
   if (typeof entry === 'string') return entry
   return entry?.description || entry?.name || entry?.culture || entry?.id || JSON.stringify(entry)
@@ -224,7 +211,8 @@ export function renderSetup(container, ctx) {
       toast('Choose a local model in Settings first.', 'warn')
       return
     }
-    pulling = { model, requestId: newPullId(), percent: 0 }
+    // The scheme is registered secure, so crypto.randomUUID is always available here.
+    pulling = { model, requestId: crypto.randomUUID(), percent: 0 }
     setProgress('Starting the pull…')
     togglePullButtons()
     let result
@@ -313,8 +301,6 @@ export function renderSetup(container, ctx) {
 
   const unsubscribe = api.providers.onPullProgress((event) => {
     if (!pulling || event.model !== pulling.model) return
-    // The main process may replace an id it did not accept, so adopt the one it reports.
-    if (event.requestId) pulling.requestId = event.requestId
     const total = Number(event.total) || 0
     const completed = Number(event.completed) || 0
     if (total > 0) pulling.percent = Math.min(100, Math.round((completed / total) * 100))
@@ -333,7 +319,7 @@ export function renderSetup(container, ctx) {
   })
   node('setup-pull')?.addEventListener('click', startPull)
   node('setup-stop-pull')?.addEventListener('click', async () => {
-    if (!pulling?.requestId) return
+    if (!pulling) return
     await api.providers.cancelPull(pulling.requestId)
   })
   node('setup-get-ollama')?.addEventListener('click', () =>
@@ -351,6 +337,6 @@ export function renderSetup(container, ctx) {
   return () => {
     disposed = true
     unsubscribe()
-    if (pulling?.requestId) api.providers.cancelPull(pulling.requestId).catch(() => {})
+    if (pulling) api.providers.cancelPull(pulling.requestId).catch(() => {})
   }
 }

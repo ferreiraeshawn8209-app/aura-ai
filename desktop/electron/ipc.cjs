@@ -159,11 +159,12 @@ function registerIpc(context, { getWindow }) {
   ipcMain.handle('providers:pullModel', async (event, payload) => {
     const model = String(payload?.model ?? '').trim()
     if (!model || model.length > 180) return { ok: false, error: 'Choose a model to pull first.' }
-    // The renderer picks the id so it can stop a pull it started before the first progress event;
-    // a malformed or already-active id is replaced here.
-    const requested = String(payload?.requestId ?? '')
-    const requestId =
-      /^[a-zA-Z0-9_-]{8,64}$/.test(requested) && !ACTIVE_PULLS.has(requested) ? requested : crypto.randomUUID()
+    // The renderer picks the id so it can stop a pull it started before the first progress event, so
+    // the id it sends is the id used; a missing, malformed or duplicate one is refused, never replaced.
+    const requestId = String(payload?.requestId ?? '')
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(requestId) || ACTIVE_PULLS.has(requestId)) {
+      return { ok: false, error: 'That pull request was not accepted, so nothing was downloaded.' }
+    }
     const controller = new AbortController()
     ACTIVE_PULLS.set(requestId, controller)
     const channel = senderFor(event)

@@ -125,3 +125,86 @@ test('leaving the Setup screen stops a pull that has sent no progress event yet'
   cleanup()
   assert.deepEqual(cancels, [pulls[0].requestId], 'leaving must stop the pull it started')
 })
+
+test('clicking Install WizardLM starts an install, progress updates the line, and leaving cancels it', async (t) => {
+  const root = stageRenderer()
+  const dom = new JSDOM('<div id="workspace"></div>', { url: 'https://aura.test/app/' })
+  const doc = dom.window.document
+  const installs = []
+  const cancels = []
+  let progressHandler = null
+
+  dom.window.aura = {
+    setup: { status: async () => STATUS },
+    providers: {
+      pullModel: () => new Promise(() => {}),
+      cancelPull: (requestId) => {
+        cancels.push(requestId)
+        return Promise.resolve({ stopped: true })
+      },
+      onPullProgress: () => () => {},
+      installLocalModel: (requestId) => {
+        installs.push(requestId)
+        return new Promise(() => {})
+      },
+      cancelLocalModelInstall: (requestId) => {
+        cancels.push(requestId)
+        return Promise.resolve({ stopped: true })
+      },
+      onLocalModelProgress: (handler) => {
+        progressHandler = handler
+        return () => {}
+      },
+    },
+    app: { openExternal: async () => ({ opened: true }) },
+    voice: { probe: async () => ({ ok: true, recognizers: [] }) },
+  }
+
+  const previous = { window: globalThis.window, document: globalThis.document, setInterval: globalThis.setInterval }
+  globalThis.window = dom.window
+  globalThis.document = doc
+  globalThis.setInterval = () => 0
+  t.after(() => {
+    dom.window.close()
+    Object.assign(globalThis, previous)
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  const { renderSetup } = await import(pathToFileURL(path.join(root, 'views', 'setup.js')).href)
+  const container = doc.querySelector('#workspace')
+  const ctx = { navigate: () => {}, speak: async () => {}, saveSettings: async () => ({ settings: {} }) }
+  const installButton = () =>
+    waitFor(
+      () => {
+        const button = container.querySelector('#setup-install-local')
+        return button && !button.hidden ? button : null
+      },
+      'the Install WizardLM button',
+    )
+  const textNode = () => container.querySelector('#setup-local-install-text')
+
+  // Leaving without an install in flight must not cancel anything.
+  const idleCleanup = renderSetup(container, ctx)
+  await installButton()
+  idleCleanup()
+  assert.deepEqual(cancels, [], 'leaving with no install in flight must not stop anything')
+
+  // Clicking starts an install and records its request id before any progress event.
+  const cleanup = renderSetup(container, ctx)
+  const button = await installButton()
+  button.click()
+  await waitFor(() => installs.length === 1, 'the install to start')
+  const requestId = installs[0]
+  assert.ok(requestId, 'the screen must know the install id before any progress event')
+  assert.deepEqual(cancels, [])
+
+  // A matching progress event updates the status line.
+  await waitFor(() => textNode() && !textNode().hidden, 'the install status line')
+  progressHandler({ requestId, status: 'downloading', completed: 5, total: 10 })
+  await waitFor(() => textNode().textContent.includes('downloading'), 'the progress update')
+  assert.equal(textNode().textContent, 'downloading · 50%')
+
+  // Leaving cancels the install it started.
+  cleanup()
+  assert.deepEqual(cancels, [requestId], 'leaving must stop the install it started')
+})

@@ -19,7 +19,7 @@ export function renderSetup(container, ctx) {
   let disposed = false
   let status = null
   let pulling = null
-  let installingLocal = null
+  let localInstallId = null
 
   container.innerHTML = `
     <div class="view-head">
@@ -241,8 +241,8 @@ export function renderSetup(container, ctx) {
   }
 
   async function startLocalInstall() {
-    if (installingLocal) return
-    installingLocal = { requestId: crypto.randomUUID() }
+    if (localInstallId) return
+    localInstallId = crypto.randomUUID()
     const textNode = node('setup-local-install-text')
     if (textNode) {
       textNode.hidden = false
@@ -254,22 +254,23 @@ export function renderSetup(container, ctx) {
     if (stopButton) stopButton.hidden = false
     let result
     try {
-      result = await api.providers.installLocalModel(installingLocal.requestId)
+      result = await api.providers.installLocalModel(localInstallId)
     } catch (error) {
       result = { ok: false, error: error.message }
     }
-    installingLocal = null
+    localInstallId = null
     if (disposed) return
     if (startButton) startButton.hidden = false
     if (stopButton) stopButton.hidden = true
     if (result?.ok) {
-      if (textNode) textNode.textContent = `${result.model || 'WizardLM'} is ready.`
+      if (textNode) textNode.textContent = `${result.model} is ready.`
       toast('WizardLM is installed.', 'ok')
       await refresh()
       return
     }
-    if (textNode) textNode.textContent = result?.cancelled ? 'Install stopped.' : result?.error || 'The install failed.'
-    toast(result?.cancelled ? 'Install stopped.' : result?.error || 'The install failed.', result?.cancelled ? 'info' : 'bad')
+    const message = result?.cancelled ? 'Install stopped.' : result?.error || 'The install failed.'
+    if (textNode) textNode.textContent = message
+    toast(message, result?.cancelled ? 'info' : 'bad')
   }
 
   async function testRecognizer() {
@@ -346,14 +347,13 @@ export function renderSetup(container, ctx) {
   })
 
   const unsubscribeLocal = api.providers.onLocalModelProgress((event) => {
-    if (!installingLocal || event.requestId !== installingLocal.requestId) return
+    if (!localInstallId || event.requestId !== localInstallId) return
     const textNode = node('setup-local-install-text')
     if (!textNode) return
     textNode.hidden = false
     const total = Number(event.total) || 0
-    const completed = Number(event.completed) || 0
-    const percent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
-    textNode.textContent = `${event.status || 'Working'}${total > 0 ? ` · ${percent}%` : ''}`
+    const percent = total > 0 ? ` · ${Math.min(100, Math.round((Number(event.completed) / total) * 100))}%` : ''
+    textNode.textContent = `${event.status || 'Working'}${percent}`
   })
 
   node('setup-refresh')?.addEventListener('click', async (event) => {
@@ -373,8 +373,8 @@ export function renderSetup(container, ctx) {
   })
   node('setup-install-local')?.addEventListener('click', startLocalInstall)
   node('setup-stop-local-install')?.addEventListener('click', async () => {
-    if (!installingLocal) return
-    await api.providers.cancelLocalModelInstall(installingLocal.requestId)
+    if (!localInstallId) return
+    await api.providers.cancelLocalModelInstall(localInstallId)
   })
   node('setup-get-ollama')?.addEventListener('click', () =>
     api.app.openExternal('https://ollama.com/download').catch((error) => toast(error.message, 'bad')),
@@ -393,6 +393,6 @@ export function renderSetup(container, ctx) {
     unsubscribe()
     unsubscribeLocal()
     if (pulling) api.providers.cancelPull(pulling.requestId).catch(() => {})
-    if (installingLocal) api.providers.cancelLocalModelInstall(installingLocal.requestId).catch(() => {})
+    if (localInstallId) api.providers.cancelLocalModelInstall(localInstallId).catch(() => {})
   }
 }

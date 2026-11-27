@@ -214,22 +214,12 @@ function registerIpc(context, { getWindow }) {
       })
     const modelDir = path.join(context.userDataDir, 'models')
     const baseUrl = normalizeBaseUrl(settings.get().ollamaBaseUrl, 'http://127.0.0.1:11434')
-    const run = (command, args, options = {}) =>
-      new Promise((resolve, reject) => {
-        const child = require('node:child_process').spawn(command, args, { ...options, stdio: 'ignore' })
-        child.on('error', reject)
-        child.on('exit', (code, signal) => {
-          if (code === 0) return resolve()
-          reject(new Error(`${command} ${args.join(' ')} failed (${signal ?? `exit code ${code}`})`))
-        })
-      })
     emit({ status: 'starting', completed: 0, total: localModel.WIZARDLM.bytes })
     try {
       const result = await localModel.installWizardLM({
         modelDir,
         baseUrl,
-        run,
-        fetchImpl: fetch,
+        run: (command, args, options) => localModel.runCommand(command, args, options, 'ignore'),
         signal: controller.signal,
         onProgress: emit,
         logger: diagnostics,

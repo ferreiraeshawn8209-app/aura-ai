@@ -1,3 +1,33 @@
+## Fresh-eyes review of the local-model install wiring — 2026-11-27
+
+Commit `6c66f1a` was reviewed for redundancy. Three simplifications, no behaviour change:
+
+- **One `run` helper.** `ipc.cjs` and the CLI block of `local-model.cjs` each carried a copy of the
+  spawn-and-reject helper. It is now `runCommand(command, args, options, stdio)` in
+  `local-model.cjs`; the CLI passes it directly (stdio inherit) and the IPC handler wraps it once
+  with `stdio: 'ignore'`.
+- **Dropped defaults.** The handler no longer passes `fetchImpl: fetch`, because `installWizardLM`
+  already defaults to `fetch`.
+- **Smaller renderer state.** `installingLocal` was an object holding only a request id; it is now
+  the `localInstallId` string. The status line builds its percent suffix in one expression, the
+  error/success text is computed once, and the unreachable `${result.model || 'WizardLM'}` fallback
+  is gone (the installer always returns `model` on success).
+
+Checks: `node --check` on the three files, then `node --test test/setup-view.test.cjs
+  test/ipc-local-model.test.cjs test/local-model.test.cjs` → 17/17, and the full desktop suite
+  `npm test` → 109/109 pass, exit 0.
+
+Unverified: no real install was started; the IPC handler still runs against a stubbed
+`installWizardLM` in tests, and Electron is stubbed.
+
+## Setup-view test for the Install WizardLM button — 2026-11-27
+
+Added a test to `desktop/test/setup-view.test.cjs` that drives the new Install WizardLM button:
+clicking it starts an install and records its request id before any progress event, a matching
+progress event updates the status line (`downloading · 50%`), leaving with no install in flight
+cancels nothing, and leaving with an install in flight cancels it by that id. Existing tests
+remain green (109/109).
+
 ## Wire local-model install into the desktop Setup screen — 2026-11-26 (x)
 
 IPC handlers `providers:installLocalModel`/`providers:cancelLocalModelInstall` mirroring the pull

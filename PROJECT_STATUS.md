@@ -1,3 +1,12 @@
+## 2026-11-27 — Local-model install wiring reviewed and simplified
+
+Commit `6c66f1a` was reviewed for redundancy. The spawn helper now exists once
+(`runCommand` in `local-model.cjs`), the IPC handler no longer re-passes the default
+`fetchImpl: fetch`, and the Setup screen keeps only a string install id instead of a
+one-field object, with the status/error text built once. `node --check` on the three
+files, the three affected suites (17/17) and the full desktop suite (109/109) pass.
+No real install was started; the IPC handler is still tested against a stub.
+
 ## 2026-11-26 (x) — Local-model install wired into the desktop Setup screen
 
 IPC handlers, preload/api wiring, Setup-screen button, and `ipc-local-model.test.cjs` (4 tests).

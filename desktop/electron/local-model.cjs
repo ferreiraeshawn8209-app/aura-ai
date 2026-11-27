@@ -4,6 +4,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { spawn } = require('node:child_process')
 
 /**
  * The one local model Aura prefers.
@@ -77,6 +78,18 @@ async function sizeOf(file) {
   } catch {
     return 0
   }
+}
+
+/** Runs a command and rejects with its signal or exit code; [stdio] lets the CLI show Ollama's output. */
+function runCommand(command, args, options = {}, stdio = 'inherit') {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { ...options, stdio })
+    child.on('error', reject)
+    child.on('exit', (code, signal) => {
+      if (code === 0) return resolve()
+      reject(new Error(`${command} ${args.join(' ')} failed (${signal ?? `exit code ${code}`})`))
+    })
+  })
 }
 
 /**
@@ -257,6 +270,7 @@ module.exports = {
   modelfile,
   preferredModelAfterInstall,
   sha256File,
+  runCommand,
   downloadModel,
   createModel,
   probeModel,
@@ -269,22 +283,11 @@ module.exports = {
  */
 if (require.main === module) {
   const os = require('node:os')
-  const { spawn } = require('node:child_process')
 
   const modelDir =
     process.env.AURA_MODEL_DIR ||
     path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Aura T1000', 'models')
   const baseUrl = process.env.OLLAMA_HOST ? `http://${process.env.OLLAMA_HOST}` : 'http://127.0.0.1:11434'
-
-  const run = (command, args, options = {}) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(command, args, { ...options, stdio: 'inherit' })
-      child.on('error', reject)
-      child.on('exit', (code, signal) => {
-        if (code === 0) return resolve()
-        reject(new Error(`${command} ${args.join(' ')} failed (${signal ?? `exit code ${code}`})`))
-      })
-    })
 
   const ggufPath = path.join(modelDir, WIZARDLM.file)
   let lastProgressAt = 0
@@ -293,7 +296,7 @@ if (require.main === module) {
   installWizardLM({
     modelDir,
     baseUrl,
-    run,
+    run: runCommand,
     onProgress: (progress) => {
       const now = Date.now()
       // One percent of 4 GB is ~40 MB, which is minutes apart on a slow link, so time the lines

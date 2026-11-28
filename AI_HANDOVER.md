@@ -1,3 +1,51 @@
+## BeatKulture application work moved out of this workspace — 2026-11-28
+
+The BeatKulture web application (the Lovable/Supabase project) is no longer developed here. Its
+repository is `C:\Users\shawn\Desktop\beat-usher` — remote
+`github.com/ferreiraeshawn8209-app/beat-usher.git`, branch
+`migration/standalone-launch-2026-11-26` — and its plans, migration tooling and handover now live
+in that repo (`LOVABLE_EXIT_PLAN.md`, `MIGRATION_RUNBOOK.md`, `HANDOVER.md`). Start there for any
+BeatKulture schema, data, auth or Lovable-exit work.
+
+What stays in this workspace, deliberately: `app/api/qr-song-feed/` (`route.ts`,
+`beatkulture-agent.ts`, `config/`, `beatkulture-agent.test.mjs`, `local-request.test.mjs`,
+`SETUP.md`, `NETWORK_BACKUP.md`) and the VirtualDJ queue routes. Those are Aura's own bridge into
+BeatKulture's `ai-agent-api`, covered by the 28/28 tests recorded on 2026-11-17; they are an Aura
+feature and must not be moved to the other repo or refactored as part of that migration.
+
+**No source code was changed in this workspace by this task.** No Android build, no test run, no
+device check, no database, DNS or deployment contact. The only review done was read-only:
+`git remote -v` (origin `aura-ai.git`), branch `feature/desktop-app`, and confirming there is no
+`src/`, `supabase/` or `drizzle/` tree here — the BeatKulture app was never checked out in this
+workspace.
+
+**Commit:** handover-only commit (the one that adds this entry) on `feature/desktop-app`, **not pushed**.
+This branch has no upstream configured and `origin` carries only `main` (`b7bf0c5`), so pushing
+would mean creating a remote branch, which the continuity rule requires approval for. The rest of
+the working tree was already dirty before this session (190 modified paths at the time of writing);
+those were deliberately excluded, so the commit contains `AI_HANDOVER.md` alone. `PROJECT_STATUS.md`
+needed no edit: the verified state of the Android app is unchanged, and its 2026-11-15 BeatKulture
+entries describe Aura's own `qr-song-feed` bridge, which stays here.
+
+**Separation audit (2026-11-28, owner reminder that Aura and the BeatKulture Lovable app are
+separate):** confirmed in both directions. This repo has no BeatKulture application tree — `src/`,
+`supabase/` and `drizzle/` are all absent — and none of its 646 tracked files is BeatKulture-named.
+What exists here is 433 Kotlin files plus Aura's bridge routes. The `beat-usher` repo was checked
+the other way: its only Android code is BeatKulture's own Capacitor shell (`android/app`, package
+`za.co.beatkulture.app`), and it contains no `com.aura.ai`, `AgentOrchestrator`, `Vosk` or `T1000`
+references in `src/`, `server/` or `supabase/`.
+
+**Risk found, not acted on:** the bridge is only *partly* tracked. `app/api/qr-song-feed/route.ts`
+is committed but currently modified, while `beatkulture-agent.ts`, `config/`, `beatkulture-agent.test.mjs`,
+`local-request.test.mjs`, `SETUP.md` and `NETWORK_BACKUP.md` are **untracked** (`??` in
+`git status`). A clean clone would not contain a working bridge. They were deliberately not
+committed: that is the owner's in-progress work and outside this task's scope. Flagged so it is
+not lost.
+
+Next step for the other repo: install a PostgreSQL client, then with the database password run
+`bash scripts/migrate-standalone-db.sh --dry-run` and continue from `LOVABLE_EXIT_PLAN.md`.
+
+
 ## Fresh-eyes review of the local-model install wiring — 2026-11-27
 
 Commit `6c66f1a` was reviewed for redundancy. Three simplifications, no behaviour change:

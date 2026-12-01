@@ -1,3 +1,31 @@
+## Aura AI agent specification written — 2026-12-01
+
+Added `docs/AURA_AI_AGENT_SPEC.md`: the behavioural specification of Aura's on-device agent
+engine, derived read-only from the Kotlin source. It documents the request lifecycle
+(`UNDERSTAND → PLAN → EXECUTE → VERIFY → re-plan ≤ 3 → LEARN`), the pre-planner deterministic routes
+and their order, the conversation-shortcut gate, the JSON contracts for understanding/plan/verdict,
+the observation/transcript format, the learning writes (verified skills, unverified revision drafts,
+30-day task history), the voice acknowledgement handshake (`"I'll be back"`, 20 s, one per run,
+read-only allowlist), the provider routing/fallback/cooldown rules, the 50-tool contract, the trust
+boundary, explicit non-guarantees, and a conformance table. Requirements are numbered `AG-1`–`AG-52`
+so later changes can be checked against them.
+
+**No application code, prompt or build configuration was changed.** No test, build, device or
+deployment check was run for this document; it is a reading of the source, and it says so in its own
+scope note.
+
+Five gaps were recorded rather than fixed (§15): `agent/core/AgentPipeline.kt` plus
+`agent/core/ToolRegistry.kt` and `domain.model.Tool` form a second, parallel agent pipeline that
+`di/AgentModule.kt` constructs but nothing injects, and whose registry is never populated; the
+`Tool` interface name is duplicated in two packages; the deterministic feature path's verdict is only
+"every tool reported success", not an independent verification; distillation failure on a verified
+run is silent; and the conversation shortcut is a regex allowlist that must grow with any new action
+vocabulary.
+
+**Commit:** handover + spec only, on `feature/desktop-app`, **not pushed** (branch has no upstream;
+`origin` carries only `main`). The 190 pre-existing dirty paths were left untouched.
+
+
 ## BeatKulture application work moved out of this workspace — 2026-11-28
 
 The BeatKulture web application (the Lovable/Supabase project) is no longer developed here. Its

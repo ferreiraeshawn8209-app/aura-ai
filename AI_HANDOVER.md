@@ -1,3 +1,41 @@
+## RVC support files pre-warmed — 2026-12-02
+
+Aura-only task. Pre-warmed the local converter's HuBERT/RMVPE support files so the first real
+conversion does not stall on Hugging Face downloads. No BeatKulture file was touched.
+
+**What ran:** the venv interpreter called the package's own downloader,
+`rvc_python.download_model.download_rvc_models(<site-packages>/rvc_python)`, which writes into
+`.venv310/Lib/site-packages/rvc_python/base_model`:
+
+| file | bytes | source |
+| --- | --- | --- |
+| `hubert_base.pt` | 189,507,909 | `huggingface.co/Daswer123/RVC_Base/resolve/main/hubert_base.pt` |
+| `rmvpe.pt` | 181,184,272 | `.../RVC_Base/resolve/main/rmvpe.pt` |
+| `rmvpe.onnx` | 361,688,443 | `.../RVC_Base/resolve/main/rmvpe.onnx` |
+
+Total 732,380,624 bytes (~698 MiB); the .onnx file is the largest and was the slow one. `HUGO`/HF
+tokens were not needed — the files are public.
+
+**Verified:** `torch.load` of `hubert_base.pt` succeeds (7 top-level keys: `args`, `cfg`, `model`,
+`criterion`, `optimizer_history`, …) and of `rmvpe.pt` (741 tensors, `unet.encoder.bn.*`). A second
+`download_rvc_models` call prints nothing (no re-download). `RVCInference(device="cpu:0")` then
+constructs with **no** download step and `models: []`.
+
+**Still needed:** a `.pth` voice model in `tools/rvc-server/rvc-server/models` (optional matching
+`.index`). Nothing was downloaded or generated for it; it must be a model the owner made or may use.
+No conversion was run, so end-to-end inference remains untested.
+
+**Changed files:** `AI_HANDOVER.md` and the three files above (download artifacts inside the
+isolated venv, not tracked by Git). No source, prompt or build change. The converter on
+`127.0.0.1:7865` (pid 15184) and the web companion on `127.0.0.1:3011` (pid 13384) from the
+previous entry are still running.
+
+**Commit:** handover-only, on `feature/desktop-app`, **not pushed**.
+
+**Next step:** drop an authorized `.pth` into the models folder, press **Test connection**, then
+convert a dry vocal — a short clip first, since CPU inference is slow.
+
+
 ## Singing Studio backend started and verified — 2026-12-02
 
 Owner asked to keep Aura and the BeatKulture Lovable app separate and to get something running under

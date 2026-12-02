@@ -1,3 +1,36 @@
+## Singing Studio backend started and verified — 2026-12-02
+
+Owner asked to keep Aura and the BeatKulture Lovable app separate and to get something running under
+**Studio** (Aura's own Music & DJ → Singing Studio). No BeatKulture schema/auth/gateway work was
+touched, and no BeatKulture file in this workspace was modified.
+
+**Action:** started the local converter with `tools/rvc-server/rvc-server/Start-RvcServer.ps1`
+(`python.exe` pid 15184, listening `127.0.0.1:7865`) and started `next dev` on
+`127.0.0.1:3011` (pid 13384) for the web companion.
+
+**Verified:** `GET http://127.0.0.1:7865/models` → 200
+`{"models":[],"model_directory":"…\\tools\\rvc-server\\rvc-server\\models"}`; in the running app
+Music & DJ → Singing Studio, **Test connection** reached the converter
+(`GET http://127.0.0.1:7865/models → 200` in the page's network log) and the card showed status
+`This PC` with `Connected, but no voice models are installed yet.`
+
+**Blocker:** the models folder is empty and no `.pth` model exists anywhere in this checkout, so no
+conversion can run. A voice model must come from the owner (their own recordings or a model they
+have permission to use); this was not fabricated or downloaded.
+
+**Changed files:** `AI_HANDOVER.md` only. No application code, prompt, build or config change.
+**Tests/checks run:** the two HTTP checks above and one UI connection check; **no conversion was
+run**, and nothing was tested on an Android device.
+
+**Commit:** handover-only, on `feature/desktop-app`, **not pushed**. The large pre-existing dirty
+tree was left untouched and excluded.
+
+**Next step:** put an authorized `.pth` (optional matching `.index`) in
+`tools/rvc-server/rvc-server/models`, press **Test connection**, then convert a dry vocal. The first
+conversion downloads HuBERT/RMVPE support files from Hugging Face and needs internet once. Stop the
+converter later with `Stop-RvcServer.cmd`.
+
+
 ## Aura AI agent specification written — 2026-12-01
 
 Added `docs/AURA_AI_AGENT_SPEC.md`: the behavioural specification of Aura's on-device agent

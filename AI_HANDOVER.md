@@ -1,3 +1,63 @@
+## RVC model confirmed in Singing Studio — 2026-12-03
+
+Aura-only task. Owner confirmed `vocsun_81734cbe_TEST_1_EPOCH.pth` is theirs to use. Restarted
+the local converter and pressed **Test connection** in the live Singing Studio; the model now
+appears in the dropdown. **No conversion was run** — no dry vocal was supplied.
+
+**Model:** `tools/rvc-server/rvc-server/models/vocsun_81734cbe_TEST_1_EPOCH.pth`, 55,221,000 B
+(~52.7 MiB), mtime 2026-11-03 13:35. No matching `.index` exists. It is gitignored by
+`tools/rvc-server/rvc-server/.gitignore` (`models/*.pth`, `models/*.index`), which is why
+gitignore-aware searches/listing did not show it.
+
+**Converter:** `Start-RvcServer.ps1` launched in the background (launcher PID 16416); the Python
+child listens on `127.0.0.1:7865` (PID 16400). `GET /models` →
+`{"models":["vocsun_81734cbe_TEST_1_EPOCH"],"model_directory":"…\\tools\\rvc-server\\rvc-server\\models"}`.
+
+**Live UI check (preview of the existing dev server):** sidebar → **Music & DJ** → **Singing Studio** →
+**Test connection**. Status: `Connected. 1 voice model ready.` Voice model dropdown selected
+`vocsun_81734cbe_TEST_1_EPOCH`; `Convert vocal` stays disabled until an audio file is chosen.
+Network log from the page: `GET http://127.0.0.1:7865/models → 200`. The viewport is 430 px wide,
+so the sidebar is a drawer: open it with the header **Open menu** button before clicking sections.
+
+**Dev server:** a Next dev server for this folder was already running on `http://localhost:3008`
+(PID 1016); a second `next dev -p 3011` refuses to start (`Another next dev server is already
+running`), so the existing server was reused and registered as the preview. The previous 3011 dev
+server (PID 13384) is gone.
+
+**Not done:** no conversion (`POST /convert`), no HuBERT feature extraction, no CPU inference, no
+`.index` usage, no files copied into or out of the models folder, no commit of the model.
+
+**Next safe sequence:** (1) owner supplies a short dry vocal recording (their own or licensed) or agrees
+to a synthesized dry tone, which only proves mechanics; (2) one short `Convert vocal` on CPU and
+report the returned WAV path/duration and elapsed time as measured; (3) later stop the converter with
+`Stop-RvcServer.cmd` (or kill PID 16400). Keep the tree intact and update this handover after each stage.
+
+## QR / venue integration readiness check — 2026-12-03 (SAST)
+
+Owner asked to continue the existing Aura QR / BeatKulture bridge and verify readiness for the upcoming event. No new app or migration was created.
+
+**Workspace and continuity:** `C:\\Users\\shawn\\Desktop\\T1000-main`, branch `feature/desktop-app`, HEAD `7d738c9`. The working tree already contained a large set of unrelated modified and untracked files; none were reset, staged, committed, pushed or overwritten. Freebuff's current local thread metadata points to a cloud project whose Git remote is `ferreiraeshawn8209-app/beat-usher`, not this Aura workspace. No prompt was submitted in Freebuff because its active project was the separate BeatKulture repository.
+
+**Aura local companion:** started the existing Next.js app on `http://localhost:3008` (PID 9368); startup reported Ready and `GET /` returned HTTP 200. The server was left running for the owner. `.env.local` was loaded by Next.js.
+
+**Automated QR / DJ tests:** ran
+`node --test app/api/qr-song-feed/beatkulture-agent.test.mjs app/api/qr-song-feed/local-request.test.mjs app/api/virtualdj/queue-order.test.mjs app/api/virtualdj/queue-receipts.test.mjs app/dj-request-policy.test.mjs`.
+Result: **25 tests passed, 0 failed**. This is automated policy/queue coverage, not a live venue acceptance test.
+
+**Read-only readiness helper:** the existing `tools/verify-dj-readiness.mjs` initially failed because its dynamic TypeScript loader resolved `./queue-receipts` relative to the tools directory. Updated this existing helper to call the already-running local HTTP API routes instead of loading route modules directly. `node --check tools/verify-dj-readiness.mjs` passed. The live helper scanned `C:\\Users\\shawn\\Music`: 3,334 tracks, 2 candidate matches for the sample `Messy` / `Lola Young` query, no automatic match. VirtualDJ connection check returned HTTP 502: no Network Control service reachable at `127.0.0.1:80`. No track was queued or played.
+
+**Live BeatKulture feed:** a read-only request through Aura's local QR route returned HTTP 502 with the generic agent-connection rejection. Aura's current `app/api/qr-song-feed/beatkulture-agent.ts` still pins the old Lovable project URL `aaykqfvttkikasdiipnj`.
+
+**Standalone BeatKulture backend investigation (read-only):** target `udtatrmczkajhxukodgl` has active `ai-agent-api` v2 and `ai-agent-admin` Edge Functions. However, SQL checks show `public.ai_agent_connections`, `ai_agent_action_log`, `ai_agent_rate_windows`, `consume_ai_agent_rate_limit(uuid,integer)` and `agent_reorder_song_requests(uuid,uuid[])` are absent. `events` exists but contains **zero rows**; there is no event record on this target for the owner's upcoming function. `song_requests` and `update_updated_at_column()` exist. Existing `drizzle/migrations/0034_ai_agent_connections.sql` creates the missing agent tables/functions and queue columns. It is part of the existing 47-file Drizzle tree; do not apply it out of order.
+
+**Existing migration plan:** ran `bash scripts/migrate-standalone-db.sh --dry-run` from the BeatKulture checkout using Git Bash. PASS, no database contact or writes: 121 timestamped Supabase migrations, then 47 Drizzle migrations (`0000`–`0046`), PostgREST schema reload, and verification of the existing 48-table gap. Then checked the live target's migration history through the Supabase read-only migration listing: it has 122 records whose remote `version` values are synthetic `20261125...` / `20261126...` stamps, while their `name` fields refer to the original `202601...` migration files. The local tree starts at `20260129031320...` and ends at `20261127120000...`. Because Supabase migration application matches version identifiers, the existing script's history-present branch (`supabase db push --include-all`) has a serious risk of treating the 121 original files as unapplied and replaying them over existing tables. **Do not run the full script as-is.** The no-history runbook is not directly applicable because the target does have migration history. First reconcile this version mapping or use a reviewed, backup-protected path that applies only the missing existing SQL/Drizzle migrations. The full runner was not started; `SUPABASE_DB_URL` is absent from the PC environment, although `psql` and `pg_dump` are installed. No schema change was made.
+
+**Important token correction:** `tools/dj-test-connection.mjs` locally generates a random `bk_agent_...` token; that does not register it in `ai_agent_connections`. The deployed `ai-agent-admin` function is the existing owner-authenticated route that mints and stores a valid token. Do not treat the locally generated token as an authorized connection. No token was created or revoked in this session.
+
+**Not done:** no database migrations applied, no event created or changed, no connection token minted, no endpoint changed, no VirtualDJ process started, no queue/status mutation, no playback, no production deployment and no customer data changes.
+
+**Next safe sequence:** (1) reconcile the synthetic remote Supabase migration versions against the 121 local migration filenames; add a fail-closed guard or reviewed path so no already-present schema is replayed; (2) obtain the target DB password locally, take and verify a full pre-migration backup, then apply only the missing existing migrations in dependency order and verify the 48-table gap; (3) use an authorized owner/Admin session to create a real connection through `ai-agent-admin`; (4) create/confirm the actual event in the standalone BeatKulture app and select its real event ID; (5) point Aura at the verified standalone `ai-agent-api` endpoint; (6) open VirtualDJ and enable Network Control on the configured port; (7) run a real guest QR submission → owner approval → local match → one queue append → audible playback test, including retry/recovery without duplicates. Keep the existing large dirty tree intact and update this handover after each stage.
+
 ## RMVPE f0 extraction exercised through the real pipeline — 2026-12-03
 
 Aura-only task. Exercised the converter's real RMVPE f0 path on a 1.0 s **silent** clip to prove

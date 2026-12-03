@@ -1,3 +1,31 @@
+## RVC checkpoint validated — 2026-12-03
+
+Aura-only task. Loaded `vocsun_81734cbe_TEST_1_EPOCH.pth` **the way the converter does** and
+checked whether it is a real RVC v2 checkpoint or a broken test file. **No conversion, no inference,
+no `.index`; no project files changed.** Temp inspection scripts were deleted afterwards.
+
+**Path used:** `torch.load(path, map_location="cpu")` plus the converter's own
+`RVCInference(device="cpu:0").load_model(path, index_path="")` (`infer.py` → `modules.py:get_vc`),
+which is exactly what `server.py` does on `/convert`.
+
+**Checkpoint contents:** top keys `config, f0, info, sr, version, weight`; `version='v2'`,
+`f0=1`, `sr='40k'`, `info='1epoch'`, `config` has 18 entries ending `…, 256, 40000`
+(`tgt_sr=40000`), `emb_g.weight` is `(109, 256)` → **109 speakers**, 457 tensors,
+27,537,346 parameters, all finite, 100% non-zero. `enc_q.*` keys are absent, which is normal for
+saved training/inference checkpoints (the loader deletes `enc_q` and loads non-strict).
+
+**Architecture match:** constructing `SynthesizerTrnMs768NSFsid(*config, is_half=False)` and
+loading with `strict=True` → **OK for (v2, f0=1)** — every tensor name and shape matches. The other
+combinations fail: `(v1, f0=1)` fails on `enc_p.emb_phone.weight` 768-vs-256, the `f0=0` variants
+report the pitch-source/`m_source` keys as unexpected.
+
+**Converter load result:** `Model vocsun_81734cbe_TEST_1_EPOCH.pth loaded.` with
+`version='v2'`, `if_f0=1`, `tgt_sr=40000`, `n_spk=109`.
+
+**Verdict:** a genuine, structurally complete RVC v2 40k f0=1 checkpoint — **not corrupt**.
+It is simply undertrained (`info='1epoch'`), so conversion quality will be poor even though the
+pipeline loads and runs.
+
 ## RVC model confirmed in Singing Studio — 2026-12-03
 
 Aura-only task. Owner confirmed `vocsun_81734cbe_TEST_1_EPOCH.pth` is theirs to use. Restarted

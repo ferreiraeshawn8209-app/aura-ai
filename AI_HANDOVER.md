@@ -1,3 +1,43 @@
+## RMVPE f0 extraction exercised through the real pipeline — 2026-12-03
+
+Aura-only task. Exercised the converter's real RMVPE f0 path on a 1.0 s **silent** clip to prove
+the pre-warmed `rmvpe.pt` loads and runs through `Pipeline.get_f0`, not just `torch.load`.
+No `.pth` voice model was used and **no conversion was attempted**.
+
+**Path exercised (the one the converter really calls):**
+`Config(lib_dir, "cpu:0")` → `Pipeline(40000, cfg, lib_dir)` →
+`get_f0(input_audio_path, audio_pad, p_len, 0, "rmvpe", 3, None)` — the same three lines
+`Pipeline.pipeline()` runs at `modules/vc/pipeline.py:359`.
+
+**Setup actually seen:** `device=cpu is_half=False x_pad=1 x_query=6 x_center=38 x_max=41`;
+`Pipeline` → `sr=16000 window=160 t_pad=16000 t_pad2=32000 t_max=656000`. The CPU branch logged
+`overwrite preprocess and configs.json` (pre-existing `use_fp32_config` behaviour on CPU).
+
+**Input:** 1.0 s of silence, 16 kHz PCM_16 (`frames=16000`, peak `0.0`), high-passed with the
+pipeline's own `signal.butter(N=5, Wn=48, btype="high", fs=16000)` + `signal.filtfilt`
+(`pipeline.py:25,321`), peak still `0.0`, then reflect-padded to `audio_pad=48000` frames and
+`p_len=300`.
+
+**Result — nothing failed, exit 0:** `pitch` shape `(301,)` dtype `int32`, all `1`;
+`pitchf` shape `(301,)` dtype `float64`, all `0.0`; `model_rmvpe.device=cpu`,
+`is_half=False`, model class `E2E`. All-zero f0 is the correct answer for silence
+(unvoiced → coarse bin 1 / f0 0), and it only comes back after the `E2E` network actually
+forwarded the mel frames, so this tests the network, not just the checkpoint load.
+
+**Log noise (harmless, unchanged from the pre-warm entry):**
+`fairseq.tasks.text_to_speech | Please install tensorboardX`, and
+`Loading rmvpe model - base_models/rmvpe.pth` — the message says `.pth` but the file read is
+`base_model/rmvpe.pt` (stale log wording only). The log line was stamped `02:43:18`, about 94 s
+after the config line at `02:41:44`; that span is the first `rvc_python.lib.rmvpe` import in the
+process (not measured separately), and the whole run finished well inside its timeout.
+
+**Still blocked:** no `.pth`/`.index` exists, so conversion and HuBERT/feature extraction are
+still untested. **Changed files:** `AI_HANDOVER.md` only — the throwaway driver
+`tools/rvc-server/rvc-server/verify_rmvpe_f0.py` was deleted after the run. **Commit:**
+handover-only, on `feature/desktop-app`, **not pushed**. **Next step:** supply an authorized
+`.pth`, then convert a short dry vocal (CPU is slow).
+
+
 ## RVC support files pre-warmed — 2026-12-02
 
 Aura-only task. Pre-warmed the local converter's HuBERT/RMVPE support files so the first real

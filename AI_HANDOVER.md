@@ -4,8 +4,9 @@ Aura-only task. Added `tools/verify-rvc-model.py`, a small rerunnable script tha
 through the converter's own code on CPU and **fails loudly unless the strict v2 / 40 kHz / f0=1
 architecture check passes**. It converts and infers nothing.
 
-**What it does:** re-execs into `tools/rvc-server/rvc-server/.venv310/Scripts/python.exe` when the
-converter packages are not importable (so plain `python tools/verify-rvc-model.py` works); calls
+**What it does:** re-execs into `tools/rvc-server/rvc-server/.venv310/Scripts/python.exe` unless
+already running under it (so plain `python tools/verify-rvc-model.py` works); a relative model path
+resolves against the current directory; calls
 `RVCInference(device="cpu:0").load_model(path, index_path="")` — the same call `server.py` makes on
 `/convert`; requires `version='v2'`, `if_f0=1`, `tgt_sr=40000`; then requires the weights to load
 into `SynthesizerTrnMs768NSFsid(*config, is_half=False)` with **`strict=True`** (deleting `enc_q`

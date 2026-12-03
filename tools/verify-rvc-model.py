@@ -1,26 +1,21 @@
 #!/usr/bin/env python
-"""Verify an RVC checkpoint loads through the local converter's own code on CPU.
+"""Verify an RVC checkpoint loads through the local converter on CPU, no conversion.
 
-What it proves:
-  1. The converter's real loader accepts the file on CPU:
-     ``RVCInference(device="cpu:0").load_model(path)`` -- the same call
-     ``tools/rvc-server/rvc-server/server.py`` makes on ``POST /convert``.
-  2. The reported model is v2, 40 kHz and pitch-enabled (``f0=1``).
-  3. The weights are not a silent mismatch: they load into
-     ``SynthesizerTrnMs768NSFsid`` with ``strict=True`` (every tensor name and
-     shape must match). The converter itself loads with ``strict=False`` and a
-     hardcoded version, so it would accept a wrong file without complaint.
+Checks, in order:
+  1. The converter's own loader accepts the file on CPU:
+     ``RVCInference(device="cpu:0").load_model(path)`` -- the call
+     ``server.py`` makes on ``POST /convert``.
+  2. That model is v2, 40 kHz and pitch-enabled (``f0=1``).
+  3. The weights fully match ``SynthesizerTrnMs768NSFsid`` (``strict=True``).
+     The converter itself loads with ``strict=False`` and a hardcoded version,
+     so it would accept a wrong file without complaint.
 
-It performs no conversion and no inference.
-
-Usage (any Python works; the script re-execs into the converter's venv):
+Usage:
   python tools/verify-rvc-model.py [path/to/model.pth]
 
-Exit codes: 0 = valid v2/40k/f0=1 checkpoint, 1 = anything else.
+Runs under any Python: it re-execs into the converter's venv. A relative model
+path is resolved against the current directory. Exit 0 = valid, 1 = not.
 """
-from __future__ import annotations
-
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,107 +23,64 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONVERTER_DIR = REPO_ROOT / "tools" / "rvc-server" / "rvc-server"
 VENV_PYTHON = CONVERTER_DIR / ".venv310" / "Scripts" / "python.exe"
-VENV_SITE = CONVERTER_DIR / ".venv310" / "Lib" / "site-packages"
 DEFAULT_MODEL = CONVERTER_DIR / "models" / "vocsun_81734cbe_TEST_1_EPOCH.pth"
-REEXEC_FLAG = "AURA_RVC_VERIFY_REEXEC"
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message):
     print(f"FAIL: {message}", file=sys.stderr)
     sys.exit(1)
 
 
-def ensure_converter_python() -> None:
-    """Re-exec into the converter venv if its packages are not importable here."""
-    try:
-        import torch  # noqa: F401
-        import rvc_python  # noqa: F401
-        return
-    except Exception:
-        pass
-    if os.environ.get(REEXEC_FLAG) == "1":
-        fail(
-            "the converter's packages are not importable even with "
-            f"{VENV_PYTHON} (rerun with that interpreter and the full error)"
-        )
-    if not VENV_PYTHON.is_file():
-        fail(f"converter interpreter not found at {VENV_PYTHON}")
-    if not VENV_SITE.is_dir():
-        fail(f"converter site-packages not found at {VENV_SITE}")
-    env = dict(os.environ, **{REEXEC_FLAG: "1"})
-    sys.exit(subprocess.call([str(VENV_PYTHON), str(Path(__file__).resolve()), *sys.argv[1:]], env=env))
+def main():
+    # Path compares case-insensitively on Windows, so this is no loop.
+    if Path(sys.executable) != VENV_PYTHON:
+        if not VENV_PYTHON.is_file():
+            fail(f"converter interpreter not found at {VENV_PYTHON}")
+        sys.exit(subprocess.call([str(VENV_PYTHON), str(Path(__file__).resolve()), *sys.argv[1:]]))
 
-
-def main() -> None:
-    ensure_converter_python()
-    sys.path.insert(0, str(VENV_SITE))
-
-    import logging
     import warnings
 
     warnings.filterwarnings("ignore", category=UserWarning)
-    logging.getLogger("rvc_python").setLevel(logging.ERROR)
 
     import torch
 
-    model_arg = sys.argv[1] if len(sys.argv) > 1 else str(DEFAULT_MODEL)
-    model_path = Path(model_arg)
-    if not model_path.is_absolute():
-        model_path = (Path.cwd() / model_path) if (Path.cwd() / model_path).exists() else (REPO_ROOT / model_path)
-    model_path = model_path.resolve()
-    if not model_path.is_file():
-        fail(f"model file not found: {model_path}")
-
-    print(f"MODEL: {model_path} ({model_path.stat().st_size:,} bytes)")
-
-    # 1) Load through the converter's own code path on CPU.
     try:
         from rvc_python.infer import RVCInference
+        from rvc_python.modules.vc.modules import SynthesizerTrnMs768NSFsid
+    except Exception as exc:  # noqa: BLE001 - report the real import failure
+        fail(f"cannot import the converter's packages: {exc!r}")
 
+    model_path = Path(sys.argv[1] if len(sys.argv) > 1 else DEFAULT_MODEL).resolve()
+    if not model_path.is_file():
+        fail(f"model file not found: {model_path}")
+    print(f"MODEL: {model_path} ({model_path.stat().st_size:,} bytes)")
+
+    # 1. Load with the converter's own CPU loader.
+    try:
         rvc = RVCInference(device="cpu:0")
         rvc.load_model(str(model_path), index_path="")
-    except Exception as exc:  # noqa: BLE001 - report the real failure
+    except Exception as exc:  # noqa: BLE001 - report the real loader failure
         fail(f"the converter's loader raised {type(exc).__name__}: {exc}")
 
     vc = rvc.vc
-    actual = {
-        "version": getattr(vc, "version", None),
-        "if_f0": getattr(vc, "if_f0", None),
-        "tgt_sr": getattr(vc, "tgt_sr", None),
-    }
-    print(f"CONVERTER_LOAD: OK {actual}")
-    if actual["version"] != "v2":
-        fail(f"converter loaded version {actual['version']!r}, expected 'v2'")
-    if actual["if_f0"] != 1:
-        fail(f"checkpoint is not pitch-enabled: if_f0={actual['if_f0']!r}, expected 1")
-    if actual["tgt_sr"] != 40000:
-        fail(f"checkpoint sample rate is {actual['tgt_sr']!r}, expected 40000")
+    actual = (getattr(vc, "version", None), getattr(vc, "if_f0", None), getattr(vc, "tgt_sr", None))
+    print(f"CONVERTER_LOAD: OK version={actual[0]} if_f0={actual[1]} tgt_sr={actual[2]}")
+    if actual != ("v2", 1, 40000):
+        fail(f"converter reports version/if_f0/tgt_sr {actual}, expected ('v2', 1, 40000)")
 
-    # 2) Strict architecture check: the weights must fully match v2 f0=1.
+    # 2. Require the exact v2/f0=1 architecture, which the converter does not.
     cpt = torch.load(str(model_path), map_location="cpu")
     weights = cpt["weight"]
-    print(
-        "CHECKPOINT: "
-        f"version={cpt.get('version')!r} f0={cpt.get('f0')!r} sr={cpt.get('sr')!r} "
-        f"info={cpt.get('info')!r} tensors={len(weights)}"
-    )
-
-    from rvc_python.modules.vc.modules import SynthesizerTrnMs768NSFsid
-
     config = list(cpt["config"])
     config[-3] = weights["emb_g.weight"].shape[0]  # n_spk, as get_vc does
-    if config[-1] != 40000:
-        fail(f"config sample rate is {config[-1]!r}, expected 40000")
-    if cpt.get("version", "v2") != "v2":
-        fail(f"checkpoint metadata says version {cpt.get('version')!r}, expected 'v2'")
-    if cpt.get("f0", 1) != 1:
-        fail(f"checkpoint metadata says f0={cpt.get('f0')!r}, expected 1")
+    print(
+        f"CHECKPOINT: version={cpt.get('version')!r} f0={cpt.get('f0')!r} "
+        f"sr={cpt.get('sr')!r} info={cpt.get('info')!r} tensors={len(weights)}"
+    )
 
     net = SynthesizerTrnMs768NSFsid(*config, is_half=False)
-    has_enc_q = any(key.startswith("enc_q.") for key in weights)
-    if not has_enc_q:
-        # Saved training checkpoints omit enc_q; the converter deletes it too.
-        del net.enc_q
+    if not any(key.startswith("enc_q.") for key in weights):
+        del net.enc_q  # saved checkpoints omit enc_q; get_vc deletes it too
     try:
         net.load_state_dict(weights, strict=True)
     except RuntimeError as exc:
@@ -142,7 +94,7 @@ def main() -> None:
         fail(f"strict v2/f0=1 weight load failed with {len(issues)} key issue(s)")
 
     print(
-        "STRICT: OK all tensors match SynthesizerTrnMs768NSFsid "
+        f"STRICT: OK all tensors match SynthesizerTrnMs768NSFsid "
         f"(n_spk={config[-3]}, tgt_sr={config[-1]}, f0=1)"
     )
     print("PASS: valid RVC v2 40k f0=1 checkpoint (loaded on CPU; no conversion run)")

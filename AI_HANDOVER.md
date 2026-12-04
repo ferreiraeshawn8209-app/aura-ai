@@ -1,3 +1,42 @@
+## Model cache + per-model lock in the converter — 2026-12-04
+
+Aura-only task. `tools/rvc-server/rvc-server/server.py` no longer reloads the checkpoint on every
+`POST /convert`: it caches the loaded `RVCInference` and serialises work per model.
+
+**Why a lock is needed at all:** `/convert` is `async def`, so FastAPI does not run it in its
+threadpool and the blocking load/inference was happening on the event loop. The blocking part now runs
+in a worker thread via `starlette.concurrency.run_in_threadpool`, so two requests really can overlap.
+
+**Change:** `get_rvc(model, index_path)` replaces the single-instance `_rvc` global. It resolves the
+`.pth`, stats it, and keys the cache on `(resolved path, mtime_ns, size, index path)` — so a retrained
+checkpoint with the same name is reloaded instead of serving stale weights, and a model with/without
+`.index` is cached separately. `_load_lock` makes each load happen exactly once; `_model_cache` holds
+`(RVCInference, threading.Lock())` per key; the per-model lock covers `set_params` **and**
+`infer_file`, because the params live on the shared instance. An older generation of the same file is
+dropped only when its lock is free. A model that disappears between the `list_models()` check and
+`stat()` now returns 404 instead of a 500.
+
+**Measured (real, CPU, synthetic tone):** a 2.0 s 16 kHz tone generated for the test only
+(`aura-rvc-cache-test.wav`, 64,044 B), then two `POST /convert` in a row: request 1
+`http=200 total=56.885084s bytes=158444`, request 2 `http=200 total=14.267832s bytes=158444` — the same
+output size, and 42.6 s (75%) of the first request was the one-off load.
+
+**Proof the reload is skipped:** `rvc-server.log` contains exactly one `Loading: …vocsun_…pth` and one
+`Loaded model 'vocsun_81734cbe_TEST_1_EPOCH' from disk` (request 1), then
+`Reusing cached model 'vocsun_81734cbe_TEST_1_EPOCH'` (request 2). The HuBERT/fairseq config logging
+appears only during request 1.
+
+**Not tested:** concurrency itself — no two overlapping requests were fired, so the per-model lock is
+exercised only by sequential requests. Output quality is still meaningless (`info='1epoch'`) and the
+tone is not a voice; no real dry vocal has been converted. Stale-generation eviction
+(`mtime` change with the same filename) was not exercised either.
+
+**State:** converter restarted with the new code via `Start-RvcServer.ps1`, listening on
+`127.0.0.1:7865`, left running for Studio (uvicorn PID 13860). A stale `.rvc-server-process.json`
+from the previous `AuraRVC` interpreter (PIDs 3088/14356, already gone) was cleared with
+`Stop-RvcServer.ps1`. Temp test files (`%TEMP%\aura-rvc-cache-test-wav.py`,
+`aura-rvc-cache-test.wav`, `aura-rvc-out-1.wav`, `aura-rvc-out-2.wav`) were removed afterwards.
+
 ## Rerunnable RVC checkpoint validator added — 2026-12-03
 
 Aura-only task. Added `tools/verify-rvc-model.py`, a small rerunnable script that loads a model

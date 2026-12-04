@@ -1,3 +1,19 @@
+## 2026-12-04 — Self-development results are now measured, and failed runs keep a lesson
+
+The autonomy engine records a verified run's numbers against the previous verified run on the same
+branch, and a blocked run retains why it stopped. New
+`android/app/src/main/java/com/aura/ai/autonomy/SelfDevelopmentEvaluationPolicy.kt` parses only the
+result strings the runner writes, treats a build-time difference as a change only at ≥1,000 ms and ≥10%,
+and reports one metric better plus the other worse as inconclusive. `SelfDevelopmentRunner` writes the
+comparison and the lesson to the durable activity log (`DECISION`, `step = EVALUATION`);
+`AutonomousWorkDao.previousVerifiedRun` backs the comparison without a schema change.
+
+Verified by unit tests only (`:app:testDebugUnitTest`): first run 37 tests → 1 failure in my own new
+assertion (seeded run id), corrected; final combined run of the three autonomy suites → BUILD SUCCESSFUL, 37 tests,
+0 failures (9 policy, 23 runner, 5 lease). **Not verified:** no device
+run and no live GitHub dispatch; the 10-step mission demonstration was not run. Code is uncommitted
+because the whole autonomy source directory is untracked in git (see `AI_HANDOVER.md`).
+
 ## 2026-11-27 — Local-model install wiring reviewed and simplified
 
 Commit `6c66f1a` was reviewed for redundancy. The spawn helper now exists once

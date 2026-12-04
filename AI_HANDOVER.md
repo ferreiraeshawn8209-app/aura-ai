@@ -1,3 +1,54 @@
+## Measured self-development evaluation and retained lessons in the autonomy engine — 2026-12-04
+
+Aura-only task (Android autonomy). The self-development pipeline recorded `VERIFIED` or `BLOCKED` but
+never measured a result against previous performance, so "improved" could not be claimed from recorded
+numbers, and a failed experiment left no retained lesson.
+
+**Change.** New `autonomy/SelfDevelopmentEvaluationPolicy.kt`:
+
+- parses the two result strings the runner already writes (test counts and build duration) with anchored
+  patterns, so free text printed by a workflow is never measured;
+- compares a verified run with the previous verified run on the same branch
+  (`previousVerifiedRun`, one new Room `@Query` on `self_development_runs`; **no schema change**); a
+  branch's first verified run is recorded as the baseline, not as an improvement;
+- reports IMPROVED/REGRESSED/UNCHANGED/INCONCLUSIVE with the numbers in the durable log detail; a
+  build difference counts only at ≥1,000 ms and ≥10% of the baseline, and one metric better with the
+  other worse is INCONCLUSIVE rather than summed into a claim;
+- a blocked run retains the stop reason, observed gap, failure class and the concrete next step —
+  "re-running the same commit unchanged would hit the same evidence" when the gap is about the code,
+  "nothing about the code was disproved" when it was tooling or input;
+
+`SelfDevelopmentRunner` records the comparison as a `DECISION` activity (`step = EVALUATION`) after the
+run is finished and has released its lease, and records the lesson when a run blocks. The evidence text
+is unchanged, so replaying a finished run still reads the same evidence and measures nothing again.
+Ledger/port delegation: `SelfDevelopmentLedger.previousVerifiedRun`,
+`SelfDevelopmentRunStore.previousVerifiedRun`, `RoomSelfDevelopmentRunStore` and
+`AutonomousWorkDao.previousVerifiedRun` (status `VERIFIED`, both results present, same branch,
+excluding the current objective).
+
+**Measured (automated, CPU, offline).** First run of `:app:testDebugUnitTest` for
+`SelfDevelopmentEvaluationPolicyTest`, `SelfDevelopmentRunnerTest`, `SelfDevelopmentLeaseTest`: the new
+code compiled and 37 tests ran with **1 failure** — my own assertion in
+`aVerifiedRunIsMeasuredAgainstThePreviousVerifiedRunOnTheSameBranch` expected the seeded run to be id 3,
+but `MemoryRunStore.seed` assigns ids from 1. The assertion was corrected to the comparison text, and
+the rerun of `SelfDevelopmentRunnerTest` → **BUILD SUCCESSFUL in 2m 55s, 23 tests, 0 failures, EXIT=0**.
+The 9 new policy tests and the 5 lease tests passed in the first run. Final combined run of the three
+suites (`SelfDevelopmentEvaluationPolicyTest`, `SelfDevelopmentRunnerTest`, `SelfDevelopmentLeaseTest`)
+→ **BUILD SUCCESSFUL in 25s: 37 tests, 0 failures, 0 errors, 0 skipped, EXIT=0** (9 policy, 23
+runner, 5 lease; from the JUnit XML).
+
+**Not verified.** No device or emulator run and no live GitHub Actions dispatch (no token, and dispatch
+needs owner approval), so no real candidate branch was measured end to end. The 10-step mission
+demonstration (research → identify → plan → code → test → fix → evaluate → commit → approval → retain)
+was **not** run; only the evaluation/lesson stage was exercised, in unit tests.
+
+**Commit state (blocker).** The entire `android/app/src/main/java/com/aura/ai/autonomy/` directory,
+it's unit-test directory under `android/app/src/test/java/com/aura/ai/autonomy/`, and
+`android/app/src/main/java/com/aura/ai/data/local/dao/AutonomousWorkDao.kt` are **untracked** in git
+(`git status` shows `??`), so this code cannot be committed on its own without also committing all
+earlier uncommitted autonomy work. Documentation was committed; the code was left in the working tree.
+Branch `feature/desktop-app`; **not pushed**.
+
 ## Model cache + per-model lock in the converter — 2026-12-04
 
 Aura-only task. `tools/rvc-server/rvc-server/server.py` no longer reloads the checkpoint on every

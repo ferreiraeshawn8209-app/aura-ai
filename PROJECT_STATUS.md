@@ -1,3 +1,15 @@
+## 2026-12-05 — An observed gap becomes an actionable proposal; a gap-derived objective no longer re-queues itself
+
+`DevelopmentProposalPolicy` turns a blocked run's observed gap into a bounded plan (capability key,
+exact evidence, files the observation named, 1–5 ordered steps each with a check) and a durable log
+text that states Aura has not made the change. `DevelopmentGapPolicy.Gap` now carries its `kind` and
+`files`, and `queuesFollowUp` stops the loop where a gap-derived objective re-observed its own missing
+candidate branch forever — that stop is expected until the proposal is implemented. The repository
+records the proposal and explains when nothing is queued. `com.aura.ai.autonomy.*` → 15 suites /
+120 tests / 0 failures (new: 10 policy tests, 1 real-Room repository test). Not verified: no APK, no
+device, no CI; Aura still cannot write the change itself (`createFile`/`modifyFile` are unused by the
+engine).
+
 ## 2026-12-05 — The autonomy database chain is verified from every supported version to 10
 
 `DatabaseModule.T1000_MIGRATIONS` is now the single ordered 1→…→10 registration, and

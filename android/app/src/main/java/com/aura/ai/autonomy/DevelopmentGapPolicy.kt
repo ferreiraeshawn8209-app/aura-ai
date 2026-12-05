@@ -32,6 +32,10 @@ object DevelopmentGapPolicy {
         val title: String,
         val priority: ObjectivePriority,
         val detail: String,
+        /** The kind of observation this gap came from, kept so a proposal can plan it. */
+        val kind: SignalKind,
+        /** Files the observation actually named; empty when it named none. */
+        val files: List<String> = emptyList(),
     ) {
         fun toSeed(): MasterMissionPolicy.Seed = MasterMissionPolicy.Seed(
             key = sourceKey,
@@ -55,6 +59,8 @@ object DevelopmentGapPolicy {
                 title = titleFor(kind, label, detail),
                 priority = priorityFor(kind),
                 detail = detail.take(400),
+                kind = kind,
+                files = listOfNotNull(label?.takeIf(String::isNotBlank)),
             )
         }
         .sortedWith(compareByDescending<Gap> { it.priority.ordinal }.thenBy { it.sourceKey })

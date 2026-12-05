@@ -455,7 +455,40 @@ class AutonomousMissionRepository @Inject constructor(
         )
         if (signals.isEmpty()) return 0
 
-        val queued = queueDevelopmentGaps(signals)
+        // The plan is kept with the observation: a title alone tells the owner nothing about
+        // what to change or how it would be checked. Recording each proposal is a durable
+        // decision, not a write, a build or a test.
+        val queueable = mutableListOf<DevelopmentGapPolicy.Signal>()
+        for (signal in signals) {
+            DevelopmentGapPolicy.identify(listOf(signal)).firstOrNull()
+                ?.let(DevelopmentProposalPolicy::propose)
+                ?.let { proposal ->
+                    ledger.recordDecision(
+                        objectiveId = objective.id,
+                        message = "Implementation proposal recorded for " +
+                            "'${proposal.title.take(120)}'; nothing was changed.",
+                        detail = DevelopmentProposalPolicy.render(proposal),
+                    )
+                }
+            if (DevelopmentProposalPolicy.queuesFollowUp(objective.sourceKey, signal.kind)) {
+                queueable += signal
+            }
+        }
+        if (queueable.isEmpty()) {
+            // This objective came from a gap, so its branch only exists once the proposed change
+            // is implemented. Re-observing its own missing branch would queue the same work
+            // under a new id forever, so the proposal above is the whole next action.
+            ledger.recordDecision(
+                objectiveId = objective.id,
+                message = "No new objective was queued: this objective came from a gap, and its " +
+                    "candidate branch only exists once the proposed change is implemented.",
+                detail = "The recorded proposal is the next action. Approving this objective " +
+                    "again would repeat the same missing-branch preflight and change nothing.",
+            )
+            return 0
+        }
+
+        val queued = queueDevelopmentGaps(queueable)
         ledger.recordDecision(
             objectiveId = objective.id,
             message = if (queued > 0) {
@@ -463,7 +496,7 @@ class AutonomousMissionRepository @Inject constructor(
             } else {
                 "Observed gaps matched existing tasks; nothing new was queued."
             },
-            detail = signals.joinToString("\n") { "${it.kind}: ${it.detail}" },
+            detail = queueable.joinToString("\n") { "${it.kind}: ${it.detail}" },
         )
         return queued
     }

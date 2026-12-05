@@ -1,3 +1,56 @@
+## An observed gap now becomes an actionable proposal, and a gap-derived objective stops re-queueing itself — 2026-12-05
+
+A blocked self-development run produced a gap whose only lasting output was a title: the observation
+that motivated it was reduced to one heading, and nothing said what to change or how it would be
+checked. Worse, every objective derived from a gap verifies `aura/self-dev-<id>-<slug>`, a branch that
+only a proposed change creates, so its own pin always stopped as a configuration failure and queued the
+same work again under a new objective id — an approval-gated loop that could never reach a verified
+result.
+
+**Change.**
+
+- New `autonomy/DevelopmentProposalPolicy.kt` (pure, no I/O): `propose(gap)` turns one observed gap
+  into a bounded proposal — capability key, the exact evidence, the files the observation named, and
+  1–5 ordered `Step(instruction, verification)` pairs chosen by `SignalKind`. `capability` is derived
+  with the same slug rules as `SelfDevelopmentPolicy.plan`, so the later verification run is compared
+  with the right baseline. `render(proposal)` produces the durable log text, whose `NOTE` states that
+  Aura has **not** made the change and that the existing pipeline must still produce a real test and
+  build result for that commit. No file is invented when the observation named none.
+- `DevelopmentGapPolicy.Gap` now carries the `kind` it came from and the `files` it named (both
+  additive; `toSeed()` and the stable `sourceKey` are unchanged, so no migration and no duplicate
+  registration).
+- `queuesFollowUp(objectiveSourceKey, gap)`: a gap-derived objective's `UNVERIFIED_CANDIDATE` stop is
+  the **expected** state before its proposal is implemented, so it is not queued as new work; every
+  other kind, and every objective that did not come from a gap, is queued exactly as before.
+- `AutonomousMissionRepository.queueGapsFromBlockedRun` now records each proposal as a durable
+  `DECISION` (full rendered plan in the detail) and skips the self-referential gap. When nothing is
+  left to queue it records why, so a blocked gap objective is explained rather than silently looping.
+
+**Measured (automated).**
+
+- `:app:testDebugUnitTest` for `DevelopmentProposalPolicyTest` + `DevelopmentGapPolicyTest` +
+  `AutonomousMissionRepositoryTest` → **BUILD SUCCESSFUL in 3m 13s**, EXIT=0, fresh JUnit XML
+  **3 suites / 22 tests / 0 failures / 0 errors / 0 skipped** (10 + 4 + 8).
+- Regression `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*"` → **BUILD SUCCESSFUL in 49s**,
+  EXIT=0, fresh XML **15 suites / 120 tests / 0 failures / 0 errors / 0 skipped**.
+- The new real-Room test (`aGapDerivedObjectiveRecordsAProposalInsteadOfQueueingItsOwnGapAgain`) drives
+  the production repository: a gap-derived objective is approved, a `404` at the pin is classified as a
+  configuration stop, the proposal is logged, one objective remains in the table, and no test or build
+  was dispatched (0/0, preflight 1). Nothing was weakened to make it pass.
+
+**Still not verified / not done.**
+
+- No APK was built and nothing was installed; the Honor was not connected, so no device acceptance was
+  run. No CI workflow was dispatched and no GitHub credential was used.
+- Aura still cannot **write** the proposed change by itself: `ICodingRepository` has
+  `createFile`/`modifyFile`, but no engine path calls them and no model is asked for content in this
+  change. The proposal is the plan; implementing it is the owner's or the coding agent's step.
+- The proposal is only read in the activity log; no screen renders it yet (no UI change was made).
+
+**Next.** Add the proposal to a surface the owner can act on (activity detail or the autonomy
+screen), then a bounded applier that writes a validated proposal to the isolated branch through the
+existing `createFile`/`modifyFile` path — still approval-gated, still with no merge or deploy.
+
 ## Autonomy database chain verified from every supported version to 10 — 2026-12-05
 
 The autonomy DB chain (1→2 … 9→10), its DAOs and the dispatch-claim store were uncommitted and

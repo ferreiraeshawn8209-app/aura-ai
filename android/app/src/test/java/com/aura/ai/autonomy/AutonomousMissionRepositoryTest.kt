@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.ExistingWorkPolicy
 import com.aura.ai.coding.domain.BuildResult
+import com.aura.ai.coding.domain.GitHubApiException
 import com.aura.ai.coding.domain.RepositoryInfo
 import com.aura.ai.coding.domain.TestResult
 import com.aura.ai.coding.domain.repository.DispatchReadiness
@@ -184,6 +185,42 @@ class AutonomousMissionRepositoryTest {
     }
 
     @Test
+    fun aGapDerivedObjectiveRecordsAProposalInsteadOfQueueingItsOwnGapAgain() = runBlocking {
+        // This objective came from a gap its own run observed. Its candidate branch is created
+        // only by the proposed change, so pinning it is expected to fail until that change is
+        // implemented.
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Make the candidate branch verifiable: add the missing workflow",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "gap:unverified_candidate:aura/self-dev-3-make-the-candidate-branch-verifiable",
+            ),
+        )
+        coding.candidateResolves = false
+
+        repository.approveObjective(id)
+
+        // The stop is recorded, the plan to fix it is kept, and no second objective appears.
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        assertEquals(1, database.autonomousMissionDao().allObjectives().size)
+        // The failure happened at the pin, so no test or build was dispatched.
+        assertEquals(0, coding.testCalls)
+        assertEquals(0, coding.buildCalls)
+        assertEquals(1, coding.preflightCalls)
+        val activity = ledger.observeActivity(50).first()
+        assertTrue(
+            activity.any { it.message.contains("Implementation proposal recorded") },
+        )
+        val logged = activity.joinToString("\n") { it.detail }
+        assertTrue(logged.contains("has not made this change"))
+        assertTrue(activity.any { it.message.contains("No new objective was queued") })
+        assertFalse(activity.any { it.message.contains("Queued ") })
+    }
+
+    @Test
     fun anOwnerRequestedCycleNeverCancelsOneThatIsAlreadyRunning() {
         // APPEND_OR_REPLACE queues the owner's cycle behind the running one. REPLACE would cancel
         // it, leaving its run leased and the owner's action apparently doing nothing.
@@ -213,6 +250,8 @@ class AutonomousMissionRepositoryTest {
     private class ScriptedCoding : ICodingRepository {
         var testCalls = 0
         var buildCalls = 0
+        /** False scripts a candidate branch that does not exist, as before its change lands. */
+        var candidateResolves = true
         var preflightCalls = 0
         var lastTestFreshRun: Boolean? = null
         var lastBuildFreshRun: Boolean? = null
@@ -230,7 +269,11 @@ class AutonomousMissionRepositoryTest {
         }
 
         override suspend fun resolveCommit(owner: String, repo: String, ref: String): Result<String> =
-            Result.success(CANDIDATE)
+            if (candidateResolves) {
+                Result.success(CANDIDATE)
+            } else {
+                Result.failure(GitHubApiException(404, message = "Not Found"))
+            }
 
         override suspend fun buildProject(
             owner: String,

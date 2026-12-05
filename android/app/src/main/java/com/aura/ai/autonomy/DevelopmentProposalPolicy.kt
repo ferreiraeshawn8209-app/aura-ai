@@ -1,5 +1,7 @@
 package com.aura.ai.autonomy
 
+import com.aura.ai.data.local.entity.ObjectiveOrigin
+
 /**
  * Turns one observed development gap into a bounded implementation proposal: the files a step
  * may read, the ordered steps, and the evidence that would prove the change.
@@ -16,15 +18,18 @@ package com.aura.ai.autonomy
  * named no file.
  *
  * [queuesFollowUp] closes the self-referential loop this stage exposed. A gap-derived objective
- * (`sourceKey` starting with [GAP_PREFIX]) verifies the branch `aura/self-dev-<id>-<slug>`, which
- * only a proposed change creates — so pinning it always fails as a configuration stop and its
+ * verifies the branch `aura/self-dev-<id>-<slug>`, which only a proposed change creates — so
+ * pinning it always fails as a configuration stop and its
  * [DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE] gap would be queued again under a new
  * objective id, forever. That stop is expected until the proposal is implemented, so it must not
  * become another objective; other kinds are real new observations and still are queued.
+ *
+ * The provenance is read from the objective's stored [ObjectiveOrigin], never from its
+ * `sourceKey`: that key is another component's text and its format is not a contract this policy
+ * may depend on. A row from before the origin column existed is backfilled by the 10 → 11
+ * migration, so nothing here has to parse the key either.
  */
 object DevelopmentProposalPolicy {
-    /** Prefix of the `sourceKey` of an objective that was itself derived from an observed gap. */
-    const val GAP_PREFIX = "gap:"
 
     /** One review-sized change: the steps are ordered and bounded, not a rewrite. */
     const val MAX_STEPS = 5
@@ -65,8 +70,7 @@ object DevelopmentProposalPolicy {
     )
 
     /** True when an objective was itself derived from an observed gap. */
-    fun isGapDerived(sourceKey: String?): Boolean =
-        sourceKey?.trim()?.startsWith(GAP_PREFIX) == true
+    fun isGapDerived(origin: ObjectiveOrigin?): Boolean = origin == ObjectiveOrigin.GAP
 
     /**
      * The proposal for one observed gap, or null when the gap recorded no observation.
@@ -98,10 +102,10 @@ object DevelopmentProposalPolicy {
      * other gap is a real new observation and is queued as before.
      */
     fun queuesFollowUp(
-        objectiveSourceKey: String?,
+        objectiveOrigin: ObjectiveOrigin?,
         gap: DevelopmentGapPolicy.SignalKind?,
     ): Boolean = !(
-        isGapDerived(objectiveSourceKey) &&
+        isGapDerived(objectiveOrigin) &&
             gap == DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE
         )
 

@@ -1,3 +1,17 @@
+## 2026-12-05 — The loop guard reads a stored provenance, not the source key
+
+`DevelopmentProposalPolicy.queuesFollowUp` no longer infers "this objective came from a gap" from
+`sourceKey.startsWith("gap:")`. `AutonomousObjectiveEntity` now stores `origin`
+(`ObjectiveOrigin.PLANNED | GAP`, default `PLANNED`, appended last), `DevelopmentGapPolicy.Gap.toSeed()`
+and `MasterMissionPolicy.Seed.origin` carry it, and all four repository insert sites persist it.
+Schema **10 → 11** adds the column and backfills `origin = 'GAP' WHERE sourceKey LIKE 'gap:%'`
+once, so already-queued gap objectives stay recognised after an upgrade; that backfill is the only
+code left that reads the legacy key format. `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` → 142
+tests, 0 failures, 0 errors (was 139; +3). **Not verified:** no device or emulator upgraded the real
+database and nothing was installed. Fresh debug APK for this change:
+106,549,120 bytes, built 2026-12-05 06:36, SHA-256
+`46c1725e7cd896347f75f687544f3ea29f519bd73ea6483f8aa8423945379765`, awaiting owner approval.
+
 ## 2026-12-05 — The implementation proposal is shown next to its blocked objective
 
 The autonomy card on the Research screen now shows "Implementation proposal · not applied" with

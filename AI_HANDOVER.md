@@ -1,3 +1,73 @@
+## The loop guard reads a stored provenance, not the objective's source key — 2026-12-05
+
+The `UNVERIFIED_CANDIDATE` loop guard keyed off the objective's `sourceKey` starting with
+`"gap:"`, which silently coupled `DevelopmentProposalPolicy` to a string format written by
+`DevelopmentGapPolicy`. Renaming or reformatting that key would have quietly disabled the guard and
+let a gap-derived objective queue its own missing branch again, forever.
+
+**Change.**
+
+- `AutonomousObjectiveEntity` gained `origin` (`ObjectiveOrigin.PLANNED | GAP`, persisted as a
+  String, `@ColumnInfo(defaultValue = "'PLANNED'")`, appended last with a default so no existing
+  constructor breaks). `ObjectiveOrigin.from(stored)` treats a null or unknown value as `PLANNED`.
+  `T1000_SCHEMA_VERSION` is now **11**.
+- New `data/local/ObjectiveOriginMigration10To11.kt`: `ALTER TABLE autonomous_objectives ADD COLUMN
+  origin TEXT NOT NULL DEFAULT 'PLANNED'`, then one backfill
+  `UPDATE … SET origin = 'GAP' WHERE sourceKey LIKE 'gap:%'`. That backfill is the **only** place
+  the legacy key format is still read; it keeps every already-queued gap objective recognised after
+  an upgrade, so none is queued a second time. It is registered in `DatabaseModule.T1000_MIGRATIONS`
+  after 9 → 10, so the chain stays contiguous 1 → 11.
+- `DevelopmentProposalPolicy`: `GAP_PREFIX` is **gone**; `isGapDerived(ObjectiveOrigin?)` and
+  `queuesFollowUp(objectiveOrigin, gap)` now take the objective's stored provenance. A key that still
+  reads like a legacy gap key decides nothing.
+- The provenance is written where it is known: `MasterMissionPolicy.Seed` gained
+  `origin: ObjectiveOrigin = ObjectiveOrigin.PLANNED` (appended last), `DevelopmentGapPolicy.Gap.toSeed()`
+  sets `GAP`, and all four repository insert sites store `seed.origin.name`.
+  `AutonomousMissionRepository.queueGapsFromBlockedRun` passes
+  `ObjectiveOrigin.from(objective.origin)` to the guard.
+
+**Measured (automated, CPU, offline).**
+
+- `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` → first run
+  **1 failure / 0 errors** in `CapabilityBaselineUpgradeTest` and **1 failure** in
+  `SelfDevelopmentRunMigrationTest`: "A migration from 9 to 11 was required but not found", because
+  those two tests register the migration chain by hand and still ended at 10.
+- Fixed by registering `ObjectiveOriginMigration10To11()` there and, because Room always creates the
+  *current* schema, by rewinding `autonomous_objectives` to its v10 shape first — otherwise the 10 → 11
+  `ALTER` would hit a table that already has the column. The rewind is now one shared test helper,
+  `data/local/ObjectiveTableV10.kt`, used by `DatabaseMigrationSequenceTest`,
+  `SelfDevelopmentRunMigrationTest` and `CapabilityBaselineUpgradeTest`; the sequence test's own
+  5/6/7/8 starts use it too.
+- Rerun → **BUILD SUCCESSFUL in 1m 14s**, fresh JUnit XML **142 tests, 0 failures, 0 errors,
+  0 skipped** (was 139; +1 real-Room repository test that a queued gap stores `GAP`, +1 policy test
+  that the guard reads the stored origin and not the key, +1 migration test for the 10 → 11 SQL).
+- New tests: `aQueuedDevelopmentGapStoresItsProvenanceOnTheObjective` (real Room: `origin == GAP`,
+  re-observing the same gap still deduplicates to 0), `theLoopGuardReadsTheStoredOriginAndNeverTheSourceKey`
+  (a legacy-looking key with `PLANNED` is queued), `migration10To11AddsTheObjectiveOriginAndBackfillsTheLegacyGapKeysOnce`
+  (exact `ALTER` + `UPDATE`, no `DROP`), the chain test now asserts 10 contiguous steps, and
+  `aVersionEightDatabaseGainsOnlyTheDispatchClaimAndKeepsItsLease` now also asserts a queued gap
+  objective is backfilled to `GAP` and a planned one stays `PLANNED`.
+
+**Not verified.**
+
+- **No device upgraded a real database.** No emulator or phone ran 10 → 11; `adb devices -l` lists no
+  device. The upgrade is proven on Robolectric's SQLite only, so a device upgrade remains a separate
+  acceptance step.
+- **Nothing was installed.** The fresh APK below is not on the phone and the owner has not approved its
+  digest.
+- No CI workflow was dispatched; Aura still does not write the proposed change itself.
+
+**Fresh APK for this change (supersedes `56365437…d5b108`).**
+
+- Path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Size: **106,549,120 bytes**, built **2026-12-05 06:36**
+- SHA-256: **`46c1725e7cd896347f75f687544f3ea29f519bd73ea6483f8aa8423945379765`**
+- `apksigner verify --print-certs` → same `CN=Android Debug` signer, SHA-256
+  `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b`, so `adb install -r`
+  updates in place. `assembleDebug` → BUILD SUCCESSFUL in 1m 15s.
+- `56365437…d5b108` was built from the schema-10 tree and does **not** contain this change; approving
+  it would test the earlier proposal card only.
+
 ## The implementation proposal is now shown next to its blocked objective — 2026-12-05
 
 The plan stage recorded a proposal as a durable `DECISION`, but only the activity log showed it:
@@ -131,7 +201,9 @@ result.
 - `DevelopmentGapPolicy.Gap` now carries the `kind` it came from and the `files` it named (both
   additive; `toSeed()` and the stable `sourceKey` are unchanged, so no migration and no duplicate
   registration).
-- `queuesFollowUp(objectiveSourceKey, gap)`: a gap-derived objective's `UNVERIFIED_CANDIDATE` stop is
+- `queuesFollowUp(objectiveOrigin, gap)` (at the time keyed off the objective's `sourceKey`; since
+  10 → 11 it takes the objective's stored `ObjectiveOrigin`): a gap-derived objective's
+  `UNVERIFIED_CANDIDATE` stop is
   the **expected** state before its proposal is implemented, so it is not queued as new work; every
   other kind, and every objective that did not come from a gap, is queued exactly as before.
 - `AutonomousMissionRepository.queueGapsFromBlockedRun` now records each proposal as a durable

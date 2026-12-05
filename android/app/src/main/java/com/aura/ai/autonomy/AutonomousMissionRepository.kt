@@ -7,6 +7,7 @@ import com.aura.ai.data.local.entity.AutonomousActivityEntity
 import com.aura.ai.data.local.entity.AutonomousMissionEntity
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
 import com.aura.ai.data.local.entity.ObjectiveCategory
+import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectivePriority
 import com.aura.ai.data.local.entity.ObjectiveStatus
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
@@ -126,6 +127,7 @@ class AutonomousMissionRepository @Inject constructor(
                     priority = seed.priority.name,
                     requiresOwnerApproval = seed.requiresApproval,
                     sourceKey = seed.key,
+                    origin = seed.origin.name,
                 ),
             )
         }
@@ -304,6 +306,7 @@ class AutonomousMissionRepository @Inject constructor(
                     priority = seed.priority.name,
                     requiresOwnerApproval = true,
                     sourceKey = seed.key,
+                    origin = seed.origin.name,
                 ),
             )
             if (rowId == -1L) continue
@@ -347,6 +350,7 @@ class AutonomousMissionRepository @Inject constructor(
                 // Forced, not taken from the caller: an owner-authored objective is never auto-run.
                 requiresOwnerApproval = true,
                 sourceKey = seed.key,
+                origin = seed.origin.name,
             ),
         )
         if (rowId == -1L) return false
@@ -488,7 +492,13 @@ class AutonomousMissionRepository @Inject constructor(
                         step = SelfDevelopmentLedger.STEP_PROPOSAL,
                     )
                 }
-            if (DevelopmentProposalPolicy.queuesFollowUp(objective.sourceKey, signal.kind)) {
+            // The provenance is the one stored on the objective, not its source key.
+            if (
+                DevelopmentProposalPolicy.queuesFollowUp(
+                    ObjectiveOrigin.from(objective.origin),
+                    signal.kind,
+                )
+            ) {
                 queueable += signal
             }
         }
@@ -553,6 +563,7 @@ class AutonomousMissionRepository @Inject constructor(
                 priority = seed.priority.name,
                 requiresOwnerApproval = seed.requiresApproval,
                 sourceKey = seed.key,
+                origin = seed.origin.name,
             ),
         )
     }

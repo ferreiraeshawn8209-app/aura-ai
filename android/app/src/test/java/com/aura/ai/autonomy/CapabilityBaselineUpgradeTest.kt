@@ -7,6 +7,8 @@ import com.aura.ai.coding.domain.RepositoryInfo
 import com.aura.ai.coding.domain.TestResult
 import com.aura.ai.coding.domain.repository.DispatchReadiness
 import com.aura.ai.coding.domain.repository.ICodingRepository
+import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.ActivityKind
@@ -75,6 +77,7 @@ class CapabilityBaselineUpgradeTest {
         )
         // Rewind to the v9 shape: the run table exactly as 8 → 9 left it, without capability.
         before.openHelper.writableDatabase.apply {
+            ObjectiveTableV10.rewind(this)
             execSQL("ALTER TABLE self_development_runs RENAME TO self_development_runs_v10")
             execSQL("DROP INDEX IF EXISTS index_self_development_runs_objectiveId")
             execSQL(V9_RUNS_TABLE)
@@ -93,7 +96,7 @@ class CapabilityBaselineUpgradeTest {
         before.close()
 
         val upgraded = Room.databaseBuilder(context, T1000Database::class.java, NAME)
-            .addMigrations(SelfDevelopmentRunMigration9To10())
+            .addMigrations(SelfDevelopmentRunMigration9To10(), ObjectiveOriginMigration10To11())
             .build()
         val dao = upgraded.autonomousWorkDao()
         val ledger = SelfDevelopmentLedger(RoomSelfDevelopmentRunStore(dao))

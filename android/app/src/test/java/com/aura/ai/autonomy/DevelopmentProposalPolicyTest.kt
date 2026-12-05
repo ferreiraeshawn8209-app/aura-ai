@@ -1,5 +1,7 @@
 package com.aura.ai.autonomy
 
+import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
+import com.aura.ai.data.local.entity.ObjectiveOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -94,9 +96,12 @@ class DevelopmentProposalPolicyTest {
     fun aGapDerivedObjectiveDoesNotQueueItsOwnMissingBranchAgain() {
         // Its branch only exists once the proposed change is implemented, so this stop is the
         // expected state rather than a new observation.
+        val objective = objectiveFromGap()
+
+        assertEquals(ObjectiveOrigin.GAP.name, objective.origin)
         assertFalse(
             DevelopmentProposalPolicy.queuesFollowUp(
-                "gap:unverified_candidate:aura/self-dev-3-candidate",
+                ObjectiveOrigin.from(objective.origin),
                 DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
             ),
         )
@@ -104,15 +109,18 @@ class DevelopmentProposalPolicyTest {
 
     @Test
     fun aRealFailureInsideAGapDerivedObjectiveIsStillQueued() {
+        val buildFailure = objectiveFromGap(DevelopmentGapPolicy.SignalKind.BUILD_FAILED)
+        val testFailure = objectiveFromGap(DevelopmentGapPolicy.SignalKind.TESTS_FAILED)
+
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                "gap:build_failed:repository",
+                ObjectiveOrigin.from(buildFailure.origin),
                 DevelopmentGapPolicy.SignalKind.BUILD_FAILED,
             ),
         )
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                "gap:tests_failed:repository",
+                ObjectiveOrigin.from(testFailure.origin),
                 DevelopmentGapPolicy.SignalKind.TESTS_FAILED,
             ),
         )
@@ -122,13 +130,44 @@ class DevelopmentProposalPolicyTest {
     fun anObjectiveThatDidNotComeFromAGapKeepsTheExistingBehaviour() {
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                "self-dev:harden-memory-search",
+                ObjectiveOrigin.PLANNED,
                 DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
             ),
         )
         assertTrue(DevelopmentProposalPolicy.queuesFollowUp(null, DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE))
-        assertTrue(DevelopmentProposalPolicy.isGapDerived("  gap:open_marker:README.md  "))
-        assertFalse(DevelopmentProposalPolicy.isGapDerived("gapX:not-a-gap"))
+        assertFalse(DevelopmentProposalPolicy.isGapDerived(ObjectiveOrigin.PLANNED))
+        assertFalse(DevelopmentProposalPolicy.isGapDerived(null))
+        assertTrue(DevelopmentProposalPolicy.isGapDerived(ObjectiveOrigin.GAP))
+    }
+
+    @Test
+    fun theLoopGuardReadsTheStoredOriginAndNeverTheSourceKey() {
+        // A key that still reads like a legacy gap key decides nothing here: the guard reads the
+        // stored origin. Rows written before that column existed are backfilled from this same key
+        // exactly once, by the 10 → 11 migration, so runtime code never parses it.
+        val legacyKeyButPlanned = objectiveFromGap().copy(origin = ObjectiveOrigin.PLANNED.name)
+
+        assertTrue(
+            DevelopmentProposalPolicy.queuesFollowUp(
+                ObjectiveOrigin.from(legacyKeyButPlanned.origin),
+                DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
+            ),
+        )
+    }
+
+    /** The objective row the repository stores for an observed gap, built from the gap's own seed. */
+    private fun objectiveFromGap(
+        kind: DevelopmentGapPolicy.SignalKind = DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
+    ): AutonomousObjectiveEntity {
+        val seed = gap(kind).toSeed()
+        return AutonomousObjectiveEntity(
+            title = seed.title,
+            category = seed.category.name,
+            priority = seed.priority.name,
+            requiresOwnerApproval = true,
+            sourceKey = seed.key,
+            origin = seed.origin.name,
+        )
     }
 
     @Test

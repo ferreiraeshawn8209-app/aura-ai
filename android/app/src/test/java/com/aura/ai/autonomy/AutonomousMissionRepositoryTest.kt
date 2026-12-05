@@ -12,6 +12,7 @@ import com.aura.ai.coding.domain.repository.ICodingRepository
 import com.aura.ai.core.security.SecureStorage
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
+import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectiveStatus
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
 import com.aura.ai.data.settings.SettingsRepository
@@ -197,6 +198,9 @@ class AutonomousMissionRepositoryTest {
                 status = ObjectiveStatus.AWAITING_APPROVAL.name,
                 requiresOwnerApproval = true,
                 sourceKey = "gap:unverified_candidate:aura/self-dev-3-make-the-candidate-branch-verifiable",
+                // The provenance a gap-derived objective is stored with; the guard reads this,
+                // not the source key above.
+                origin = ObjectiveOrigin.GAP.name,
             ),
         )
         coding.candidateResolves = false
@@ -235,6 +239,25 @@ class AutonomousMissionRepositoryTest {
         assertTrue(proposal.contains("has not made this change"))
         // Every step carries the check that would prove it happened.
         assertTrue(proposal.contains(" — check: "))
+    }
+
+    @Test
+    fun aQueuedDevelopmentGapStoresItsProvenanceOnTheObjective() = runBlocking {
+        val signal = DevelopmentGapPolicy.Signal(
+            DevelopmentGapPolicy.SignalKind.BUILD_FAILED,
+            "compileDebugKotlin failed: unresolved reference",
+            "app/src/main/Foo.kt",
+        )
+
+        assertEquals(1, repository.queueDevelopmentGaps(listOf(signal)))
+        val objective = database.autonomousMissionDao().allObjectives().single()
+
+        // The provenance is stored on the objective itself, so no policy parses its source key.
+        assertEquals(ObjectiveOrigin.GAP.name, objective.origin)
+        assertEquals(ObjectiveOrigin.GAP, ObjectiveOrigin.from(objective.origin))
+        // Re-observing the same gap is still deduplicated by the unique source key.
+        assertEquals(0, repository.queueDevelopmentGaps(listOf(signal)))
+        assertEquals(1, database.autonomousMissionDao().allObjectives().size)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.aura.ai.autonomy
 
 import com.aura.ai.data.local.entity.ObjectiveCategory
+import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectivePriority
 
 /**
@@ -77,6 +78,8 @@ object MasterMissionPolicy {
         val category: ObjectiveCategory,
         val priority: ObjectivePriority,
         val requiresApproval: Boolean,
+        /** Where the objective came from, stored on the row instead of inferred from [key]. */
+        val origin: ObjectiveOrigin = ObjectiveOrigin.PLANNED,
     )
 
     /** Everything the planner may consider; it never invents work that already exists in the queue. */

@@ -2,6 +2,8 @@ package com.aura.ai.di
 
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -65,6 +67,9 @@ class SelfDevelopmentRunMigrationTest {
         )
 
         before.openHelper.writableDatabase.apply {
+            // The objectives table is rewound to v10 as well, so the real 10 → 11 migration is
+            // what adds the origin column instead of a table that already has it.
+            ObjectiveTableV10.rewind(this)
             // Rebuild the run table as v7: every column v8 has, minus the three 7 → 8 adds.
             execSQL("ALTER TABLE self_development_runs RENAME TO self_development_runs_v8")
             // The index keeps its name when the table is renamed, so it must go before the new
@@ -94,6 +99,7 @@ class SelfDevelopmentRunMigrationTest {
                 SelfDevelopmentRunMigration7To8(),
                 WorkflowDispatchClaimMigration8To9(),
                 SelfDevelopmentRunMigration9To10(),
+                ObjectiveOriginMigration10To11(),
             )
             .build()
         val dao = upgraded.autonomousWorkDao()

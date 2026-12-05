@@ -3,6 +3,8 @@ package com.aura.ai.di
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.MemoryEntity
@@ -11,6 +13,7 @@ import com.aura.ai.data.local.entity.ResearchReportEntity
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
 import com.aura.ai.data.local.entity.AutonomousActivityEntity
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
+import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.SelfDevelopmentRunEntity
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
 import com.aura.ai.data.local.entity.WorkflowDispatchClaimEntity
@@ -29,8 +32,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * Real sequential upgrades of a database that already holds work in progress: 5→6→7→8→9→10,
- * 6→7→8→9→10, 7→8→9→10 and 8→9→10.
+ * Real sequential upgrades of a database that already holds work in progress: 5→6→7→8→9→10→11,
+ * 6→7→8→9→10→11, 7→8→9→10→11 and 8→9→10→11.
  *
  * Each case builds the current schema with Room, rewinds only the tables a version did not have
  * yet, writes realistic rows, sets the recorded version back, and reopens with the real migration
@@ -63,6 +66,7 @@ class DatabaseMigrationSequenceTest {
         seedObjectiveAndActivity(before)
         before.openHelper.writableDatabase.apply {
             // A v5 install has no run table at all: 5→6 creates it.
+            ObjectiveTableV10.rewind(this)
             execSQL("DROP TABLE IF EXISTS self_development_runs")
             execSQL("DROP TABLE IF EXISTS workflow_dispatch_claims")
             version = 5
@@ -74,6 +78,11 @@ class DatabaseMigrationSequenceTest {
         try {
             // Work recorded before the upgrade is still there.
             assertNotNull(upgraded.autonomousMissionDao().objective(seededObjectiveId))
+            // 10 → 11 adds the origin column; a planned row keeps the default, not a gap origin.
+            assertEquals(
+                ObjectiveOrigin.PLANNED.name,
+                upgraded.autonomousMissionDao().objective(seededObjectiveId)!!.origin,
+            )
             val activity = upgraded.autonomousWorkDao().observeRecentActivity(5).first()
             assertEquals("Mission cycle kept the owner's objective.", activity.first().message)
 
@@ -97,6 +106,7 @@ class DatabaseMigrationSequenceTest {
         before.autonomousWorkDao().insertRun(newRun())
         before.openHelper.writableDatabase.apply {
             rewindRunsTo(V6_RUNS_TABLE)
+            ObjectiveTableV10.rewind(this)
             execSQL("DROP TABLE IF EXISTS workflow_dispatch_claims")
             version = 6
             assertEquals(6, version)
@@ -137,6 +147,7 @@ class DatabaseMigrationSequenceTest {
         )
         before.openHelper.writableDatabase.apply {
             rewindRunsTo(V7_RUNS_TABLE)
+            ObjectiveTableV10.rewind(this)
             execSQL("DROP TABLE IF EXISTS workflow_dispatch_claims")
             version = 7
             assertEquals(7, version)
@@ -164,11 +175,14 @@ class DatabaseMigrationSequenceTest {
             .addMigrations(*UP_TO_EIGHT)
             .build()
         seedObjectiveAndActivity(before)
+        val gapObjective = queueGapObjective(before)
         val id = before.autonomousWorkDao().insertRun(newRun())
         before.autonomousWorkDao().claimRun(id, "attempt-a", 9_000, 3_000)
         before.openHelper.writableDatabase.apply {
-            // Rebuild the run table as v8: the 9 → 10 capability column did not exist yet.
+            // Rebuild the run and objective tables as v8: the 9 → 10 capability column and the
+            // 10 → 11 origin column did not exist yet.
             rewindRunsTo(V8_RUNS_TABLE)
+            ObjectiveTableV10.rewind(this)
             execSQL("DROP TABLE IF EXISTS workflow_dispatch_claims")
             version = 8
             assertEquals(8, version)
@@ -183,6 +197,17 @@ class DatabaseMigrationSequenceTest {
             assertEquals("attempt-a", run!!.leaseOwner)
             assertEquals(9_000L, run.leaseUntil!!)
             assertEquals("harden-memory-search", run.capability)
+            // 10 → 11 backfills the legacy key once, so the queued gap objective keeps its
+            // provenance and the loop guard still recognises it after the upgrade.
+            assertEquals(
+                ObjectiveOrigin.GAP.name,
+                upgraded.autonomousMissionDao().objective(gapObjective)!!.origin,
+            )
+            // A planned row is not turned into a gap-derived one by the same backfill.
+            assertEquals(
+                ObjectiveOrigin.PLANNED.name,
+                upgraded.autonomousMissionDao().objective(seededObjectiveId)!!.origin,
+            )
             assertEquals(1, upgraded.autonomousWorkDao().insertDispatchClaim(claim("acme/app/2/main/sha")))
         } finally {
             upgraded.close()
@@ -273,6 +298,19 @@ class DatabaseMigrationSequenceTest {
         )
     }
 
+    /** Queues a gap-derived objective as the repository would, before the origin column existed. */
+    private suspend fun queueGapObjective(database: T1000Database): Long =
+        database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Make the candidate branch verifiable",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                requiresOwnerApproval = true,
+                sourceKey = "gap:unverified_candidate:aura/self-dev-3-make-the-candidate-branch-verifiable",
+                evidence = "The candidate branch did not resolve.",
+            ),
+        )
+
     /** Replaces the run table with the exact shape [version] had, keeping any rows. */
     private fun androidx.sqlite.db.SupportSQLiteDatabase.rewindRunsTo(table: String) {
         execSQL("ALTER TABLE self_development_runs RENAME TO self_development_runs_upgrade")
@@ -349,7 +387,9 @@ class DatabaseMigrationSequenceTest {
         )
 
         val MIGRATIONS: Array<Migration> =
-            UP_TO_EIGHT + WorkflowDispatchClaimMigration8To9() + SelfDevelopmentRunMigration9To10()
+            UP_TO_EIGHT + WorkflowDispatchClaimMigration8To9() +
+                SelfDevelopmentRunMigration9To10() + ObjectiveOriginMigration10To11()
+
 
         const val V6_COLUMNS =
             "id, objectiveId, branch, status, candidateSha, testResult, buildResult, gapKind, " +

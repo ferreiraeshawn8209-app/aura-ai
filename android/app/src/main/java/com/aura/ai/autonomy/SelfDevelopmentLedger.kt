@@ -231,8 +231,13 @@ class SelfDevelopmentLedger @Inject constructor(
         return true
     }
 
-    suspend fun recordDecision(objectiveId: Long?, message: String, detail: String = "") {
-        record(ActivityKind.DECISION, objectiveId, message, detail)
+    suspend fun recordDecision(
+        objectiveId: Long?,
+        message: String,
+        detail: String = "",
+        step: String? = null,
+    ) {
+        record(ActivityKind.DECISION, objectiveId, message, detail, step)
     }
 
     suspend fun record(
@@ -247,7 +252,17 @@ class SelfDevelopmentLedger @Inject constructor(
 
     fun observeActivity(limit: Int = 12): Flow<List<AutonomousActivityEntity>> = store.observeRecentActivity(limit)
 
+    /**
+     * The newest implementation proposals, newest first. They are read by step rather than by
+     * matching the rendered text, so a screen can show a proposal without depending on its
+     * wording.
+     */
+    fun observeProposals(limit: Int = 12): Flow<List<AutonomousActivityEntity>> =
+        store.observeRecentActivityForStage(STEP_PROPOSAL, limit)
+
     companion object {
+        /** Step of a recorded implementation proposal; it is a plan, not an applied change. */
+        const val STEP_PROPOSAL = "PROPOSAL"
         const val STEP_RUN = "RUN"
         const val STEP_CANDIDATE = "CANDIDATE"
         const val STEP_TESTS = "TESTS"

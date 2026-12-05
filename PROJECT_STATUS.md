@@ -1,3 +1,16 @@
+## 2026-12-05 — The implementation proposal is shown next to its blocked objective
+
+The autonomy card on the Research screen now shows "Implementation proposal · not applied" with
+the recorded plan under the blocked objective it belongs to, and says plainly when none was
+recorded. Proposals are read by a step marker (`SelfDevelopmentLedger.STEP_PROPOSAL`) through
+`AutonomousWorkDao.observeRecentActivityForStage`, and `AutonomousMissionDashboard` carries them
+as `blockedProposals` keyed by objective id; the proposal's own text states Aura has not made the
+change. `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` → 139 tests, 0 failures (one failure in my
+own new assertion on the first run, corrected). **Not verified:** no device ran the screen, nothing
+was installed, and no CI was dispatched. Fresh debug APK for this change:
+106,548,387 bytes, built 2026-12-05 05:35:10, SHA-256
+`56365437c0a92c9a859802fe2a4d43502dcaade5ce1736f52356dfa116d5b108`, awaiting owner approval.
+
 ## 2026-12-05 — Exact debug APK built for owner acceptance; live test plan prepared (not run)
 
 `android/app/build/outputs/apk/debug/app-debug.apk` from source at `0e83c8a`: 106,546,241 bytes, built

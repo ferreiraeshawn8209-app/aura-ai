@@ -142,4 +142,18 @@ interface AutonomousWorkDao {
 
     @Query("SELECT * FROM autonomous_activity_log ORDER BY createdAt DESC, id DESC LIMIT :limit")
     fun observeRecentActivity(limit: Int): Flow<List<AutonomousActivityEntity>>
+
+    /**
+     * The newest rows of one [stage], so a kind of decision can be read without parsing
+     * free text. An implementation proposal is recorded with the `PROPOSAL` stage, so it can be
+     * shown next to the blocked objective it was written for.
+     */
+    @Query(
+        "SELECT * FROM autonomous_activity_log WHERE stage = :stage " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
+    )
+    fun observeRecentActivityForStage(
+        stage: String,
+        limit: Int,
+    ): Flow<List<AutonomousActivityEntity>>
 }

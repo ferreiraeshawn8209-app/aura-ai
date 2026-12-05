@@ -854,5 +854,12 @@ class SelfDevelopmentRunnerTest {
         // Mirrors the Room query, which returns the newest entries first.
         override fun observeRecentActivity(limit: Int): Flow<List<AutonomousActivityEntity>> =
             logFlow.map { entries -> entries.sortedByDescending { it.id }.take(limit) }
+
+        override fun observeRecentActivityForStage(
+            stage: String,
+            limit: Int,
+        ): Flow<List<AutonomousActivityEntity>> = logFlow.map { entries ->
+            entries.filter { it.stage == stage }.sortedByDescending { it.id }.take(limit)
+        }
     }
 }

@@ -2,6 +2,7 @@ package com.aura.ai.autonomy
 
 import com.aura.ai.data.local.dao.AutonomousMissionDao
 import com.aura.ai.data.local.dao.ResearchDao
+import com.aura.ai.data.local.entity.ActivityKind
 import com.aura.ai.data.local.entity.AutonomousActivityEntity
 import com.aura.ai.data.local.entity.AutonomousMissionEntity
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
@@ -31,7 +32,17 @@ data class AutonomousMissionDashboard(
     val selfDevelopmentTarget: String,
     /** Most recent durable decisions, results, failures and recoveries, newest first. */
     val activity: List<AutonomousActivityEntity>,
+    /**
+     * The recorded implementation proposal for each blocked objective, keyed by objective id.
+     * It is the plan the owner can act on: what was observed, the files, and the check each
+     * step must satisfy. Aura has not made the change; the plan says so itself. An objective
+     * with no recorded proposal is absent from the map rather than shown with a guess.
+     */
+    val blockedProposals: Map<Long, String> = emptyMap(),
 )
+
+/** How many recorded proposals are read; each is tied to one blocked objective. */
+private const val BLOCKED_PROPOSAL_LIMIT = 24
 
 /**
  * Persistent backing for the existing Aura task engine. Safe research and evaluation
@@ -98,6 +109,10 @@ class AutonomousMissionRepository @Inject constructor(
             selfDevelopmentTarget = savedSettings.selfDevelopmentRepository,
             activity = recentActivity,
         )
+        // The proposal is recorded when a run blocks, so it is combined separately: reading it
+        // from the newest activity alone would drop it as soon as newer decisions arrived.
+    }.combine(ledger.observeProposals(BLOCKED_PROPOSAL_LIMIT)) { dashboard, proposals ->
+        dashboard.copy(blockedProposals = proposalsForBlocked(dashboard.blocked, proposals))
     }
 
     suspend fun ensureInitialized() {
@@ -468,6 +483,9 @@ class AutonomousMissionRepository @Inject constructor(
                         message = "Implementation proposal recorded for " +
                             "'${proposal.title.take(120)}'; nothing was changed.",
                         detail = DevelopmentProposalPolicy.render(proposal),
+                        // Stamping the step makes the proposal readable by the autonomy
+                        // screen without matching the rendered text.
+                        step = SelfDevelopmentLedger.STEP_PROPOSAL,
                     )
                 }
             if (DevelopmentProposalPolicy.queuesFollowUp(objective.sourceKey, signal.kind)) {
@@ -585,6 +603,27 @@ class AutonomousMissionRepository @Inject constructor(
                 updatedAt = now,
             ),
         )
+    }
+
+    /**
+     * One proposal per blocked objective: the newest recorded one, which describes the state
+     * the run stopped in. Rows arrive newest first, and a proposal that is not a decision, or
+     * whose detail is blank, is not shown as a plan because there is nothing to act on.
+     */
+    private fun proposalsForBlocked(
+        blocked: List<AutonomousObjectiveEntity>,
+        proposals: List<AutonomousActivityEntity>,
+    ): Map<Long, String> {
+        if (blocked.isEmpty()) return emptyMap()
+        val blockedIds = blocked.map { it.id }.toSet()
+        val newest = LinkedHashMap<Long, String>()
+        for (entry in proposals) {
+            val objectiveId = entry.objectiveId ?: continue
+            if (objectiveId !in blockedIds || newest.containsKey(objectiveId)) continue
+            if (entry.kind != ActivityKind.DECISION.name || entry.detail.isBlank()) continue
+            newest[objectiveId] = entry.detail
+        }
+        return newest
     }
 
     private suspend fun ensureMissionExists() {

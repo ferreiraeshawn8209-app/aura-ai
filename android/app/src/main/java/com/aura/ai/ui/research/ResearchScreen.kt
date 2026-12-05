@@ -52,8 +52,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aura.ai.T1000Application
+import com.aura.ai.autonomy.AutonomousMissionViewModel
+import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
 import com.aura.ai.data.local.entity.ResearchGoalEntity
 import com.aura.ai.data.local.entity.ResearchReportEntity
+import com.aura.ai.research.ChronosResearchGoal
 import com.aura.ai.research.DefaultLongevityResearchGoal
 import com.aura.ai.research.DefaultWebsiteSeoGoal
 import com.aura.ai.research.ResearchNotificationAccessAction
@@ -67,9 +70,13 @@ import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ResearchScreen(viewModel: ResearchViewModel = hiltViewModel()) {
+fun ResearchScreen(
+    viewModel: ResearchViewModel = hiltViewModel(),
+    missionViewModel: AutonomousMissionViewModel = hiltViewModel(),
+) {
     val goals by viewModel.goals.collectAsStateWithLifecycle()
     val reports by viewModel.reports.collectAsStateWithLifecycle()
+    val missionDashboard by missionViewModel.dashboard.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var notificationAction by remember(context) { mutableStateOf(readResearchNotificationAction(context)) }
@@ -126,6 +133,16 @@ fun ResearchScreen(viewModel: ResearchViewModel = hiltViewModel()) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
+                MissionDashboardCard(
+                    dashboard = missionDashboard,
+                    onPursueGoalChanged = missionViewModel::setPursueGoal,
+                    onCurrentObjectiveReviewed = missionViewModel::markCurrentObjectiveReviewed,
+                    onApproveObjective = missionViewModel::approveObjective,
+                    onRetryWithFreshVerification = missionViewModel::retryWithFreshVerification,
+                    onSaveSelfDevelopmentRepository = missionViewModel::setSelfDevelopmentRepository,
+                )
+            }
+            item {
                 Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
                         Text(
@@ -170,6 +187,18 @@ fun ResearchScreen(viewModel: ResearchViewModel = hiltViewModel()) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "Aura adds a daily report on human longevity research the first time you open Aura while the phone is unlocked. It prioritizes published human results, trial records, and public-health sources; it separates completed results from ongoing trials and early research. It will not claim immortality has been achieved or give personal treatment instructions. You can pause or remove the task under Topics.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+            item {
+                Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("PROJECT CHRONOS research", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Add a topic that mentions CHRONOS, time travel, causality, closed timelike curves or clock measurement and Aura researches the physics of time. CHRONOS reads only configured physics, preprint and research-index hosts, labels every finding experimental, mathematical, plausible-unverified, speculative or contradicted, and withholds any claim that a time machine exists or that backwards time travel has been achieved. It is a research stream, not a build project.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -247,6 +276,177 @@ fun ResearchScreen(viewModel: ResearchViewModel = hiltViewModel()) {
             item { Text("Saved reports", style = MaterialTheme.typography.titleLarge) }
             if (reports.isEmpty()) item { Text("Reports will appear here after a scheduled or manual run.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(reports, key = { "report-${it.id}" }) { report -> ReportCard(report, viewModel::approveReport) }
+        }
+    }
+}
+
+@Composable
+private fun MissionDashboardCard(
+    dashboard: com.aura.ai.autonomy.AutonomousMissionDashboard?,
+    onPursueGoalChanged: (Boolean) -> Unit,
+    onCurrentObjectiveReviewed: () -> Unit,
+    onApproveObjective: (Long) -> Unit,
+    onRetryWithFreshVerification: (Long) -> Unit,
+    onSaveSelfDevelopmentRepository: (String) -> Unit,
+) {
+    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Autonomous goal system", style = MaterialTheme.typography.titleLarge)
+            if (dashboard == null) {
+                Text("Loading the persistent master mission…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                return@Column
+            }
+            Text("Master mission", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.mission.mission, style = MaterialTheme.typography.bodyMedium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pursue Goal", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (dashboard.mission.pursueEnabled) "Aura may run only safe, bounded mission work. Sensitive changes remain approval-only."
+                        else "Paused. The queue and history remain saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = dashboard.mission.pursueEnabled, onCheckedChange = onPursueGoalChanged)
+            }
+            Text("Current activity", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.mission.currentActivity, style = MaterialTheme.typography.bodyMedium)
+            Text("Current active objective", style = MaterialTheme.typography.labelLarge)
+            dashboard.active?.let { objective ->
+                ObjectiveSummary(objective)
+                if (!objective.requiresOwnerApproval) {
+                    OutlinedButton(onClick = onCurrentObjectiveReviewed, modifier = Modifier.fillMaxWidth()) {
+                        Text("Mark reviewed and generate next objective")
+                    }
+                } else {
+                    Text("This objective needs your approval before any code, permission, or production action.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (objective.evidence.isNotBlank()) {
+                    Text(objective.evidence, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } ?: Text("No active objective yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Next automatically generated objective", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.nextGeneratedObjective, style = MaterialTheme.typography.bodyMedium)
+            Text("Research progress", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.researchProgress, style = MaterialTheme.typography.bodySmall)
+            Text("Learning progress", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.learningProgress, style = MaterialTheme.typography.bodySmall)
+            Text("Self-development progress", style = MaterialTheme.typography.labelLarge)
+            Text(dashboard.selfDevelopmentProgress, style = MaterialTheme.typography.bodySmall)
+            Text("Durable activity log", style = MaterialTheme.typography.labelLarge)
+            if (dashboard.activity.isEmpty()) {
+                Text("No activity recorded yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                dashboard.activity.take(6).forEach { entry ->
+                    Text("${entry.kind.lowercase()}: ${entry.message}", style = MaterialTheme.typography.bodySmall)
+                    if (entry.detail.isNotBlank()) {
+                        Text(
+                            entry.detail.take(240),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            SelfDevelopmentTargetEditor(
+                savedTarget = dashboard.selfDevelopmentTarget,
+                onSave = onSaveSelfDevelopmentRepository,
+            )
+            Text("Task queue (${dashboard.queue.size})", style = MaterialTheme.typography.labelLarge)
+            if (dashboard.queue.isEmpty()) {
+                Text("No queued objective.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                dashboard.queue.take(5).forEach { objective ->
+                    ObjectiveSummary(objective)
+                    if (objective.requiresOwnerApproval && objective.status == "AWAITING_APPROVAL") {
+                        OutlinedButton(
+                            onClick = { onApproveObjective(objective.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Approve isolated build and test") }
+                    }
+                }
+            }
+            Text("Blocked objectives (${dashboard.blocked.size})", style = MaterialTheme.typography.labelLarge)
+            if (dashboard.blocked.isEmpty()) {
+                Text("No blocked objective.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                dashboard.blocked.take(3).forEach { objective ->
+                    ObjectiveSummary(objective)
+                    // The proposal is the plan for this blocked objective; until now it was only
+                    // readable in the activity log, where the owner could not act on it.
+                    val proposal = dashboard.blockedProposals[objective.id]
+                    if (proposal == null) {
+                        Text(
+                            "No implementation proposal was recorded for this objective.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        ImplementationProposalCard(proposal)
+                    }
+                    if (objective.category == "SELF_DEVELOPMENT") {
+                        OutlinedButton(
+                            onClick = { onRetryWithFreshVerification(objective.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Verify again with a fresh CI run") }
+                    }
+                }
+            }
+            Text("Completed objectives (${dashboard.completed.size})", style = MaterialTheme.typography.labelLarge)
+            if (dashboard.completed.isEmpty()) {
+                Text("Completed objectives will stay here with their evidence.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                dashboard.completed.take(3).forEach { objective -> ObjectiveSummary(objective) }
+            }
+        }
+    }
+}
+
+/**
+ * The recorded plan for one blocked objective. It is a proposal, not a result: the text says
+ * Aura has not made the change and that the existing pipeline must still produce a real test
+ * and build result, so the card never reads as a fix that already happened.
+ */
+@Composable
+private fun ImplementationProposalCard(proposal: String) {
+    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Implementation proposal · not applied", style = MaterialTheme.typography.labelLarge)
+            Text(proposal, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun SelfDevelopmentTargetEditor(savedTarget: String, onSave: (String) -> Unit) {
+    var target by remember(savedTarget) { mutableStateOf(savedTarget) }
+    Text("Self-development workspace", style = MaterialTheme.typography.labelLarge)
+    OutlinedTextField(
+        value = target,
+        onValueChange = { target = it },
+        label = { Text("GitHub owner/repository") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Text(
+        "Aura only builds and tests on an isolated aura/self-dev branch after you approve an objective. Nothing is merged or deployed automatically.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(onClick = { onSave(target) }, modifier = Modifier.fillMaxWidth()) {
+        Text("Save workspace")
+    }
+}
+
+@Composable
+private fun ObjectiveSummary(objective: AutonomousObjectiveEntity) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(objective.title, style = MaterialTheme.typography.bodyMedium)
+        val status = if (objective.requiresOwnerApproval && objective.status == "QUEUED") "Approval required" else objective.status.lowercase()
+        Text("${objective.category.lowercase()} · ${objective.priority.lowercase()} · $status", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (objective.evidence.isNotBlank() && objective.status in setOf("COMPLETED", "BLOCKED")) {
+            Text(objective.evidence, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -346,4 +546,6 @@ private fun formatDate(timestamp: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(timestamp))
 
 private fun displayResearchTopic(topic: String): String =
-    DefaultLongevityResearchGoal.displayTitle(topic) ?: WebsiteSeoGoalPolicy.displayTitle(topic)
+    ChronosResearchGoal.displayTitle(topic)
+        ?: DefaultLongevityResearchGoal.displayTitle(topic)
+        ?: WebsiteSeoGoalPolicy.displayTitle(topic)

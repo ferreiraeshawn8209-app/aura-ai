@@ -218,6 +218,23 @@ class AutonomousMissionRepositoryTest {
         assertTrue(logged.contains("has not made this change"))
         assertTrue(activity.any { it.message.contains("No new objective was queued") })
         assertFalse(activity.any { it.message.contains("Queued ") })
+
+        // The owner can act on the plan where the objective is shown, not only in the log.
+        // It is read from the dashboard flow the autonomy screen observes, keyed by the
+        // blocked objective it was written for.
+        val dashboard = repository.dashboard.first()
+        assertTrue(dashboard.blocked.any { it.id == id })
+        val proposal = requireNotNull(dashboard.blockedProposals[id]) {
+            "the blocked objective has no proposal on the dashboard"
+        }
+        // The screen shows the plan that was recorded, not a reworded copy of it.
+        val loggedProposal = activity.first {
+            it.message.contains("Implementation proposal recorded")
+        }.detail
+        assertEquals(loggedProposal, proposal)
+        assertTrue(proposal.contains("has not made this change"))
+        // Every step carries the check that would prove it happened.
+        assertTrue(proposal.contains(" — check: "))
     }
 
     @Test

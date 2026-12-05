@@ -1,3 +1,57 @@
+## The implementation proposal is now shown next to its blocked objective — 2026-12-05
+
+The plan stage recorded a proposal as a durable `DECISION`, but only the activity log showed it:
+the autonomy part of the Research screen rendered a blocked objective's title, status and
+category, and the plan was buried below in a truncated list. The owner had no place to act on it.
+
+**Change.**
+
+- A proposal is recorded with a step marker, `SelfDevelopmentLedger.STEP_PROPOSAL = "PROPOSAL"`
+  (`recordDecision` gained an optional `step`; every existing call keeps its default `null`).
+  It is read by step, `AutonomousWorkDao.observeRecentActivityForStage(stage, limit)`, so a screen
+  never depends on matching the rendered text and no schema or migration was needed (`stage`
+  already exists in the activity log).
+- `AutonomousMissionDashboard.blockedProposals: Map<Long, String>` (default `emptyMap()`, so no
+  other constructor breaks) is the newest recorded proposal per blocked objective, keyed by the
+  objective id. It is combined from `ledger.observeProposals(24)` separately from the 12 newest
+  activity rows, because the proposal would fall out of that shared window as soon as newer
+  decisions arrived. An objective with no recorded proposal is simply absent from the map.
+- `ResearchScreen`'s autonomy card now shows "Implementation proposal · not applied" with the
+  recorded plan under the blocked objective it belongs to, and says so plainly when no proposal was
+  recorded. The plan's own text still states that Aura has not made the change and that the
+  existing pipeline must produce a real test and build result before it counts as verified.
+
+**Measured (automated, CPU, offline).**
+
+- `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` → first run
+  **139 tests, 1 failure** in my own new assertion (it expected the objective title inside the
+  rendered plan, but the plan carries the gap's own title); corrected to compare the dashboard
+  value with the recorded log detail instead. Final run → **BUILD SUCCESSFUL in 26s, 139 tests,
+  0 failures, 0 errors, 0 skipped** (fresh JUnit XML).
+- The real-Room test `aGapDerivedObjectiveRecordsAProposalInsteadOfQueueingItsOwnGapAgain` now also
+  asserts that the blocked objective appears in `dashboard.blocked`, that
+  `dashboard.blockedProposals[id]` exists, and that it equals the recorded proposal detail
+  byte for byte.
+
+**Not verified.**
+
+- **No device ran this screen.** No emulator or phone was used, so the card's layout, scrolling and
+  wrapping on the Honor (`411 dp` width) were not observed. `adb devices -l` lists no device.
+- **Nothing was installed.** The fresh APK below is not on the phone and the owner has not approved
+  its digest; the screen change is therefore compiled but unviewed.
+- No CI workflow was dispatched; Aura still does not write the proposed change itself.
+
+**Fresh APK for this change (supersedes the earlier one).**
+
+- Path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Size: **106,548,387 bytes**, built **2026-12-05 05:35:10**
+- SHA-256: **`56365437c0a92c9a859802fe2a4d43502dcaade5ce1736f52356dfa116d5b108`**
+- `apksigner verify --print-certs` → same `CN=Android Debug` signer, SHA-256
+  `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b`, so `adb install -r`
+  updates in place. `assembleDebug` → BUILD SUCCESSFUL in 36s.
+- The earlier digest `44d9e09f…c366a5` was built from `0e83c8a` and does **not** contain this
+  screen change; approve `56365437…d5b108` if you want to inspect it on the device.
+
 ## Exact debug APK for owner acceptance, and the live self-development test plan — 2026-12-05
 
 Built from source at commit `0e83c8a` (these docs edits come after the build and do not change the

@@ -1,3 +1,88 @@
+## Autonomy database chain verified from every supported version to 10 — 2026-12-05
+
+The autonomy DB chain (1→2 … 9→10), its DAOs and the dispatch-claim store were uncommitted and
+never verified as a whole.
+
+**Change.** `DatabaseModule` now exposes `T1000_MIGRATIONS` as the one ordered registration (the
+builder uses `addMigrations(*T1000_MIGRATIONS)`), and `T1000Database` takes its version from the
+single `T1000_SCHEMA_VERSION` constant. New `DatabaseMigrationTest` cases pin the SQL of 4→5 (task
+pipeline + activity log), 8→9 (dispatch claim only) and 9→10 (ALTER plus branch-derived backfill),
+and one test asserts the registration is exactly nine contiguous steps ending at the schema version.
+`DatabaseMigrationSequenceTest` now also opens a real file-backed Room database at v1 and at v3,
+rewinds their tables, upgrades with the real chain, and asserts the saved memory and research
+(goal + reviewed report) rows survive to v10, alongside the existing 5/6/7/8 starts.
+
+**DAO review.** Dispatch claims are one `INSERT OR IGNORE`, a conditional takeover `UPDATE … WHERE
+expiresAt <= :now` and a live-holder `SELECT`; `RoomDispatchClaimStoreTest` covers the expiry and
+takeover semantics, so nothing in these statements changes another caller's claim.
+
+**Measured.** `:app:testDebugUnitTest` for `com.aura.ai.di.*` → **19 tests, 0 failures** after one
+failure in my own new assertion was corrected (4→5 emits 8 statements, not 7).
+`RoomDispatchClaimStoreTest` + `com.aura.ai.autonomy.*` → **BUILD SUCCESSFUL, 0 failures** (the
+suite includes the 114-test autonomy run from the capability baseline).
+
+**Not verified.** No Android device or emulator upgraded an installed v1–v9 database; Robolectric's
+SQLite is not the device engine, and no real GitHub CI run was dispatched.
+
+## A verified run finally has a baseline: compare on a stable capability key — 2026-12-04
+
+Aura-only task (Android autonomy). The measured comparison added earlier could never find a
+baseline: `SelfDevelopmentPolicy.plan` embeds the objective id in the review branch
+(`aura/self-dev-<objectiveId>-<slug>`), and the baseline query matched on that branch, so every
+objective had its own branch and its first verified run was always "first".
+
+**Change.** Verified runs are now compared on a stable capability key instead of the review branch:
+
+- `SelfDevelopmentPolicy.Plan` carries `capability` (the title slug), shared by every objective with
+  the same title; the review branch stays per objective and is only a review location;
+- `SelfDevelopmentRunEntity.capability` is persisted; Room **9 → 10**
+  (`SelfDevelopmentRunMigration9To10`) adds the column and backfills it from the existing branch
+  format, so runs recorded before the upgrade can still serve as baselines (schema change, unlike
+  the earlier claim);
+- `AutonomousWorkDao.previousVerifiedRun`, `SelfDevelopmentRunStore`,
+  `RoomSelfDevelopmentRunStore` and `SelfDevelopmentLedger.previousVerifiedRun` select by
+  capability (`status VERIFIED`, both results present, excluding the current objective);
+- the runner claims with `plan.capability` and evaluates against
+  `verified.capability`; `SelfDevelopmentEvaluationPolicy` messages name the capability, while the
+  retained lesson still names the run's branch.
+
+**Measured (automated, CPU, offline).** `./gradlew :app:testDebugUnitTest` for
+`com.aura.ai.autonomy.*`, `SelfDevelopmentRunMigrationTest` and `DatabaseMigrationSequenceTest`:
+first run → `BUILD FAILED in 22m 59s`, 113 tests, **1 failure** in
+`aVersionEightDatabaseGainsOnlyTheDispatchClaimAndKeepsItsLease` — my test rewound only the
+dispatch-claim table, so the 9 → 10 migration hit a duplicate `capability` column. The test now
+rewinds the run table to its real v8 shape (and asserts the backfilled capability); that suite then
+→ `BUILD SUCCESSFUL in 2m 58s`. Final combined rerun → **BUILD SUCCESSFUL in 1m 43s: 113 tests,
+0 failures, 0 errors, 0 skipped** (15 suites; 23 runner, 15 run-policy, 9 evaluation-policy, 5
+lease, 5 policy, 1 migration, 4 migration-sequence).
+
+**Review pass (same day).** Removed a redundant `takeIf { it.isNotBlank() }` from the backfill
+(the pattern already requires one character), fixed a stale "on this branch can be compared"
+message in the missing-measurement detail, and corrected two stale migration-test header comments.
+The backfill stays a per-row parse of the branch: a single `UPDATE … substr(branch, length(prefix)
++ length(objectiveId) + 2)` was tried and rejected because it depends on the objective-id column
+matching the digits inside the branch, which nothing enforces — a mismatch would silently store a
+wrong key instead of skipping the row. After the edits Gradle first reported the test task
+up-to-date (no tests executed), so the task was forced with `--rerun` against the existing
+compiled classes: **BUILD SUCCESSFUL in 1m 53s, 113 tests, 0 failures, 0 errors, 0 skipped**
+(Robolectric/CPU, offline).
+
+**Closer-to-real baseline check.** New `autonomy/CapabilityBaselineUpgradeTest` (Robolectric, a
+real file-backed Room SQLite database, not the in-memory unit fake): it records a `VERIFIED` run
+under objective 7 on `aura/self-dev-7-harden-memory-search`, rebuilds the run table to its exact
+v9 shape (no `capability` column), reopens with only the real 9 → 10 migration, then runs the
+actual `SelfDevelopmentRunner` for objective 19 with the same title ("Harden memory search"). It
+asserts the upgrade backfilled `harden-memory-search` and that the durable `DECISION` comparison
+says "Measured improvement … over run 1" with "Build 5000 -> 100 ms (-4900)" — so the migrated
+earlier run, not "first verified run", was the baseline. Only the GitHub backend is faked; Room,
+the migration, the ledger SQL, the lease and the runner's ordered steps are production code.
+Combined rerun → **BUILD SUCCESSFUL in 1m 49s, 114 tests, 0 failures, 0 errors, 0 skipped**.
+
+**Not verified.** No device or emulator run and no live GitHub Actions dispatch, so no real
+objective was compared against a real earlier one end to end. The 10-step mission demonstration was
+not run. Code is uncommitted: the autonomy source directory is untracked in git (see the blocker
+below), so committing it would sweep earlier uncommitted work.
+
 ## Measured self-development evaluation and retained lessons in the autonomy engine — 2026-12-04
 
 Aura-only task (Android autonomy). The self-development pipeline recorded `VERIFIED` or `BLOCKED` but

@@ -1,3 +1,42 @@
+## 2026-12-05 — The autonomy database chain is verified from every supported version to 10
+
+`DatabaseModule.T1000_MIGRATIONS` is now the single ordered 1→…→10 registration, and
+`T1000Database` gets its version from `T1000_SCHEMA_VERSION`. Tests pin the 4→5, 8→9 and 9→10 SQL,
+assert the nine steps are contiguous, and upgrade real file-backed Room databases from v1 and v3 (plus
+the existing 5/6/7/8 starts) to v10, asserting saved memory and research rows survive. Dispatch
+claims stay single-statement `INSERT OR IGNORE` / conditional takeover and are covered by
+`RoomDispatchClaimStoreTest`. `com.aura.ai.di.*` → 19 tests, 0 failures; DAO + autonomy suites →
+BUILD SUCCESSFUL. Not verified: no device/emulator upgrade, no real CI dispatch.
+
+## 2026-12-04 — Self-development runs are compared on a capability key, so a baseline can exist
+
+The comparison added earlier could never find a baseline: the review branch embeds the objective id,
+and the baseline query matched on it, so every objective was its own first run. Verified runs are now
+compared on `SelfDevelopmentPolicy.Plan.capability` (the title slug), persisted as
+`SelfDevelopmentRunEntity.capability`; Room **9 → 10** (`SelfDevelopmentRunMigration9To10`) adds the
+column and backfills it from the branch. `AutonomousWorkDao.previousVerifiedRun` and its store/ledger
+delegations select by capability, and the runner claims and evaluates with it; evaluation messages
+name the capability, the retained lesson still names the branch.
+
+Verified by unit tests only (`:app:testDebugUnitTest` on `com.aura.ai.autonomy.*` plus the two
+migration suites): first run 113 tests → 1 failure in my own v8-rewind helper (duplicate
+`capability` column); fixed, then the combined rerun → BUILD SUCCESSFUL, 113 tests, 0 failures.
+A later review pass removed a redundant backfill guard, fixed a leftover "on this branch"
+message, and forced the test task with `--rerun` (Gradle had reported it up-to-date) →
+BUILD SUCCESSFUL, 113 tests, 0 failures. A single-UPDATE backfill was rejected: it would depend
+on the objective-id column matching the digits in the branch, which nothing enforces.
+
+New `autonomy/CapabilityBaselineUpgradeTest` then checked the baseline on a closer-to-real path:
+a file-backed Room database records a run under objective 7, is rewound to its v9 shape, upgraded by
+only the real 9 → 10 migration, and the actual `SelfDevelopmentRunner` verifies objective 19 with the
+same title. The durable comparison names the migrated run as its baseline ("over run 1", build
+5000 → 100 ms). Combined run → BUILD SUCCESSFUL, 114 tests, 0 failures. It is still Robolectric's
+SQLite on the JVM, so it proves the Room migration, ledger SQL and runner path, not the phone's
+database engine, WorkManager scheduling or real GitHub CI.
+
+**Not verified:** no device run and no live GitHub dispatch; the 10-step mission demonstration was
+not run. Code is uncommitted because the autonomy source directory is untracked in git.
+
 ## 2026-12-04 — Self-development results are now measured, and failed runs keep a lesson
 
 The autonomy engine records a verified run's numbers against the previous verified run on the same

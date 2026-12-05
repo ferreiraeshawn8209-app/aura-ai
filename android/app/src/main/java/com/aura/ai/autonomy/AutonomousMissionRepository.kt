@@ -478,24 +478,15 @@ class AutonomousMissionRepository @Inject constructor(
         )
         if (signals.isEmpty()) return 0
 
-        // The plan is kept with the observation: a title alone tells the owner nothing about
-        // what to change or how it would be checked. Recording each proposal is a durable
-        // decision, not a write, a build or a test.
-        val queueable = mutableListOf<DevelopmentGapPolicy.Signal>()
-        for (signal in signals) {
-            DevelopmentGapPolicy.identify(listOf(signal)).firstOrNull()
-                ?.let(DevelopmentProposalPolicy::propose)
-                ?.let { proposal ->
-                    ledger.recordDecision(
-                        objectiveId = objective.id,
-                        message = "Implementation proposal recorded for " +
-                            "'${proposal.title.take(120)}'; nothing was changed.",
-                        detail = DevelopmentProposalPolicy.render(proposal),
-                        // Stamping the step makes the proposal readable by the autonomy
-                        // screen without matching the rendered text.
-                        step = SelfDevelopmentLedger.STEP_PROPOSAL,
-                    )
-                }
+                    // The plan is kept with the observation: a title alone tells the owner nothing about
+            // what to change or how it would be checked. Recording each proposal is a durable
+            // decision, not a write, a build or a test. A retry of the same blocked objective
+            // replays the recorded plan instead of appending a second identical copy of it.
+            val queueable = mutableListOf<DevelopmentGapPolicy.Signal>()
+            for (signal in signals) {
+                DevelopmentGapPolicy.identify(listOf(signal)).firstOrNull()
+                    ?.let(DevelopmentProposalPolicy::propose)
+                    ?.let { proposal -> ledger.recordProposalOnce(objective.id, proposal) }
             // The provenance is the one stored on the objective, not its source key.
             if (
                 DevelopmentProposalPolicy.queuesFollowUp(

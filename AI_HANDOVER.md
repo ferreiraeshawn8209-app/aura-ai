@@ -1,3 +1,47 @@
+## A retry of the same blocked observation replays its plan instead of copying it — 2026-12-05
+
+Next mission step after the flag change. Every time a blocked self-development objective is
+retried (`retryWithFreshVerification` or a fresh approval), `queueGapsFromBlockedRun` re-observes
+the same branch, re-runs the read-only inspection, and appended an identical second copy of the
+same plan to the durable log. The log grew by one entry per observation per retry, and the owner
+was shown the same plan twice, for no new information.
+
+**Change.**
+
+- `SelfDevelopmentRunStore.recordedStageEntry(objectiveId, stage, detail)` is the new port read,
+  implemented by `AutonomousWorkDao.recordedStageEntry` as one indexed `SELECT … WHERE
+  objectiveId = :objectiveId AND stage = :stage AND detail = :detail ORDER BY createdAt DESC, id DESC
+  LIMIT 1` (no schema change, no migration), and by the test `MemoryRunStore` mirroring it.
+- `SelfDevelopmentLedger.recordProposalOnce(objectiveId, proposal)` renders the plan once,
+  truncates it exactly as the stored detail is truncated, and appends it only when that exact detail
+  is not already recorded. It returns false when it replayed instead of appending.
+- `AutonomousMissionRepository.queueGapsFromBlockedRun` calls it, so a different observation (the
+  run's own stop vs. what the inspection read) is still recorded as its own plan; only the identical
+  one is replayed.
+
+**Measured (automated, CPU, offline).**
+
+- `aRetryOfTheSameBlockedObjectiveReplaysItsProposalInsteadOfAppendingAnother` (real Room, real
+  ledger, real repository): approve a gap-derived objective with a missing candidate branch → run
+  BLOCKED with plans recorded (the run's stop and the inspection's read are two distinct
+  observations, so more than one plan is kept), retry with a fresh CI run → the count for that
+  objective is **unchanged** and the dashboard still shows the recorded plan. Without the change the
+  retry appended two more entries.
+- Full filter `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` →
+  **BUILD SUCCESSFUL in 1m 26s, EXIT=0**, fresh JUnit XML at 10:22 → **144 tests, 0 failures,
+  0 errors, 0 skipped** (was 143; +1).
+- A killed runner left a half-written ASM transform output, which made 82 tests fail with
+  `NoClassDefFoundError: com.aura.ai.Hilt_T1000Application`; the regenerable
+  `transform*ClassesWithAsm` directory was deleted and the task re-run without the build cache, then
+  the failures were gone. No source, test assertion or build setting was relaxed for that.
+
+**Not verified / limitations.**
+
+- The dedupe compares the exact stored detail, not a structural diff of the observation: two
+  observations that render the same plan are treated as the same one, which is the intent, and a
+  genuinely changed observation always produces a different detail and is recorded.
+- No device or emulator ran this, and nothing was installed.
+
 ## The loop guard reads a Boolean flag; the seed no longer carries provenance — 2026-12-05
 
 The review of the stored provenance was acted on for two of its three findings. The third (the

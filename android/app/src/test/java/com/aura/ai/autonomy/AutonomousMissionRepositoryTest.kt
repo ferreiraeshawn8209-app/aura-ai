@@ -243,6 +243,45 @@ class AutonomousMissionRepositoryTest {
     }
 
     @Test
+    fun aRetryOfTheSameBlockedObjectiveReplaysItsProposalInsteadOfAppendingAnother() = runBlocking {
+        // The same missing candidate branch is observed again, so the plan is unchanged and a
+        // second identical copy of it would only grow the durable log on every retry.
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Make the candidate branch verifiable: add the missing workflow",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "gap:unverified_candidate:aura/self-dev-4-missing-workflow",
+                gapDerived = true,
+            ),
+        )
+        coding.candidateResolves = false
+
+        repository.approveObjective(id)
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        // Each distinct observation is recorded once: the run's own stop and what the read-only
+        // inspection saw are different evidence, so both plans are kept.
+        val recorded = ledger.observeActivity(50).first()
+            .filter { it.objectiveId == id && it.stage == SelfDevelopmentLedger.STEP_PROPOSAL }
+        val recordedCount = recorded.size
+        assertTrue("no proposal was recorded for the blocked objective", recordedCount > 0)
+
+        // The owner asks for a fresh CI run, which observes exactly the same thing again.
+        repository.retryWithFreshVerification(id)
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+
+        val afterRetry = ledger.observeActivity(50).first()
+            .filter { it.objectiveId == id && it.stage == SelfDevelopmentLedger.STEP_PROPOSAL }
+        // Replaying the same observation must not append another identical copy of its plan.
+        assertEquals(recordedCount, afterRetry.size)
+        // The plan the owner is shown is still the one that was recorded for this objective.
+        val dashboard = repository.dashboard.first()
+        assertEquals(afterRetry.first().detail, requireNotNull(dashboard.blockedProposals[id]))
+    }
+
+    @Test
     fun aQueuedDevelopmentGapStoresItsProvenanceOnTheObjective() = runBlocking {
         val signal = DevelopmentGapPolicy.Signal(
             DevelopmentGapPolicy.SignalKind.BUILD_FAILED,

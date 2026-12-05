@@ -861,5 +861,16 @@ class SelfDevelopmentRunnerTest {
         ): Flow<List<AutonomousActivityEntity>> = logFlow.map { entries ->
             entries.filter { it.stage == stage }.sortedByDescending { it.id }.take(limit)
         }
+
+        // Mirrors the Room query: one exact detail for one objective and stage.
+        override suspend fun recordedStageEntry(
+            objectiveId: Long,
+            stage: String,
+            detail: String,
+        ): AutonomousActivityEntity? = lock.withLock {
+            log.filter {
+                it.objectiveId == objectiveId && it.stage == stage && it.detail == detail
+            }.maxByOrNull { it.id }
+        }
     }
 }

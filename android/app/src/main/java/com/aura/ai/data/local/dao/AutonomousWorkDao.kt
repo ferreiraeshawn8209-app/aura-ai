@@ -156,4 +156,18 @@ interface AutonomousWorkDao {
         stage: String,
         limit: Int,
     ): Flow<List<AutonomousActivityEntity>>
+
+    /**
+     * The newest row of one [stage] recorded for an objective with exactly this [detail], so a
+     * repeated observation can be recognised without parsing text and without a new column.
+     */
+    @Query(
+        "SELECT * FROM autonomous_activity_log WHERE objectiveId = :objectiveId " +
+            "AND stage = :stage AND detail = :detail ORDER BY createdAt DESC, id DESC LIMIT 1",
+    )
+    suspend fun recordedStageEntry(
+        objectiveId: Long,
+        stage: String,
+        detail: String,
+    ): AutonomousActivityEntity?
 }

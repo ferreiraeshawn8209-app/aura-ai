@@ -240,6 +240,35 @@ class SelfDevelopmentLedger @Inject constructor(
         record(ActivityKind.DECISION, objectiveId, message, detail, step)
     }
 
+    /**
+     * Records one implementation proposal unless this objective already has the identical one.
+     *
+     * A blocked self-development objective is approved again after a retry, and the same
+     * observation then produces the same plan. Appending a second copy of it would grow the
+     * durable log on every retry without adding information, and the screen would show the same
+     * plan twice. The comparison is the exact detail that would be stored (truncated the same
+     * way), not a parsed key.
+     *
+     * @return true when a new proposal was appended, false when the identical one was already
+     * recorded.
+     */
+    suspend fun recordProposalOnce(
+        objectiveId: Long,
+        proposal: DevelopmentProposalPolicy.Proposal,
+    ): Boolean {
+        val detail = DevelopmentProposalPolicy.render(proposal)
+            .take(SelfDevelopmentRunPolicy.MAX_DETAIL_CHARS)
+        if (store.recordedStageEntry(objectiveId, STEP_PROPOSAL, detail) != null) return false
+        recordDecision(
+            objectiveId = objectiveId,
+            message = "Implementation proposal recorded for " +
+                "'${proposal.title.take(120)}'; nothing was changed.",
+            detail = detail,
+            step = STEP_PROPOSAL,
+        )
+        return true
+    }
+
     suspend fun record(
         kind: ActivityKind,
         objectiveId: Long?,

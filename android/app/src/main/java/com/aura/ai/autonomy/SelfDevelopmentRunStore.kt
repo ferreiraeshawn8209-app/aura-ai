@@ -62,6 +62,16 @@ interface SelfDevelopmentRunStore {
 
     /** Newest rows of one log [stage]; an empty stage matches nothing that was recorded. */
     fun observeRecentActivityForStage(stage: String, limit: Int): Flow<List<AutonomousActivityEntity>>
+
+    /**
+     * Newest row of one log [stage] for this objective with exactly this [detail], or null. Read
+     * before appending a decision so the same one is not stored twice for one observation.
+     */
+    suspend fun recordedStageEntry(
+        objectiveId: Long,
+        stage: String,
+        detail: String,
+    ): AutonomousActivityEntity?
 }
 
 @Singleton
@@ -106,6 +116,11 @@ class RoomSelfDevelopmentRunStore @Inject constructor(
         stage: String,
         limit: Int,
     ): Flow<List<AutonomousActivityEntity>> = dao.observeRecentActivityForStage(stage, limit)
+    override suspend fun recordedStageEntry(
+        objectiveId: Long,
+        stage: String,
+        detail: String,
+    ): AutonomousActivityEntity? = dao.recordedStageEntry(objectiveId, stage, detail)
 }
 
 /** Convenience factory used by the ledger; keeps every log row shaped the same way. */

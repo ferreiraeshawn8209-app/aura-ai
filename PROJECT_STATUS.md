@@ -1,3 +1,18 @@
+## 2026-12-05 — Retrying a blocked observation replays its plan instead of copying it
+
+`SelfDevelopmentLedger.recordProposalOnce` appends an implementation proposal only when that exact
+plan (the detail as it is stored, truncated identically) is not already recorded for the objective;
+`SelfDevelopmentRunStore.recordedStageEntry` / `AutonomousWorkDao.recordedStageEntry` is the one new
+read (no schema change). `queueGapsFromBlockedRun` uses it, so a retry of the same blocked
+observation no longer appends a duplicate plan on every attempt, while a different observation (the
+run's own stop vs. the inspection's read) is still recorded as its own.
+Measured: real-Room test asserts the count is unchanged after `retryWithFreshVerification` and that
+the dashboard still shows the recorded plan; full `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` filter
+→ **BUILD SUCCESSFUL in 1m 26s, EXIT=0, 144 tests, 0 failures, 0 errors, 0 skipped**. **Not
+verified:** no device or emulator, nothing installed. A killed runner's partial ASM transform output
+was deleted and the task re-run without the build cache to clear 82 `NoClassDefFoundError` failures;
+no assertion was relaxed.
+
 ## 2026-12-05 — The loop guard reads a Boolean flag, and the seed no longer carries it
 
 The review of the stored provenance was acted on for two of its three findings. `ObjectiveOrigin`

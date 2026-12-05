@@ -18,6 +18,12 @@ nothing about a candidate branch being created moves the default branch head.
   pinned commit: the four reads only, after `matchesBase` confirms the live base head. `CheckBase`
   (full reuse) still requires the run to be pinned to the recorded commit, so a pinned run whose
   evidence came from a pre-pin pass inspects again.
+- **The plain limit.** "Reuse needs a pinned commit" is the rule for full reuse (`CheckBase`) only,
+  and it does not exclude the blocked-at-pin case: that case is exactly what
+  `CheckBaseReadsOnly` reuses. A pin-blocked retry therefore reuses **nothing but its four file
+  reads** — the repository metadata, the base head and the candidate branch resolution are read
+  again — so the saving is four reads of ~7, never the whole inspection and never any evidence
+  about the candidate branch.
 - `AutonomousMissionRepository` records read-only evidence for an unpinned run
   (`candidateCommit != null || pinned.isEmpty()`), reuses the reads only when `baseHead` matches,
   and never rewrites `inspectionRecordedAt` on a reuse, so repeated retries cannot extend the

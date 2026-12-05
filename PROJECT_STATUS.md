@@ -6,8 +6,11 @@ run that stopped at the pin now records what it read. `InspectionEvidencePolicy`
 `CheckBaseReadsOnly` for a run with no pinned commit: the four reads are reused only when
 `matchesBase` confirms the live default branch head, and the candidate branch is resolved live
 because creating it is exactly what changed; `CheckBase` still requires the run to be pinned to the
-recorded commit. `AutonomousMissionRepository` records read-only evidence for an unpinned run and
-never rewrites `inspectionRecordedAt` on a reuse, so retries cannot extend the 24-hour window; a
+recorded commit. That pinned requirement is the rule for full reuse only and does not exclude the
+blocked-at-pin case: a pin-blocked retry reuses nothing but its four file reads (repository
+metadata, base head and candidate branch resolution are read again), so the saving is four reads of
+~7, never the whole inspection. `AutonomousMissionRepository` records read-only evidence for an
+unpinned run and never rewrites `inspectionRecordedAt` on a reuse, so retries cannot extend the 24-hour window; a
 moved base head still re-inspects. `recordInspection` takes `candidateCommit: String?` (no schema
 change). Measured: policy tests plus two real-Room repository tests — the retry skipped its four
 reads (`readFileCalls` unchanged), resolved the branch again, re-reported the missing branch,

@@ -1,3 +1,34 @@
+## 2026-12-05 — The loop guard reads a Boolean flag, and the seed no longer carries it
+
+The review of the stored provenance was acted on for two of its three findings. `ObjectiveOrigin`
+(`PLANNED | GAP`) and its `from()` parser are gone: it named a taxonomy but carried one bit.
+`AutonomousObjectiveEntity.origin` (a `String`) is now `gapDerived: Boolean = false`
+(`@ColumnInfo(defaultValue = "0")`, same last position), and `DevelopmentProposalPolicy` reads
+`objective.gapDerived` — `isGapDerived(Boolean)` is a direct test, `queuesFollowUp` takes the
+Boolean. `MasterMissionPolicy.Seed.origin` is gone; the gap-derived classification is set once, at
+the objective insertion inside `queueDevelopmentGaps`, where the `Gap` is known. The other five
+insert sites pass `gapDerived = false` explicitly, so no site relies on the column default and none
+silently tolerates an unknown stored value: a Boolean column cannot hold one.
+
+Migration 10 → 11 is `ObjectiveGapDerivedMigration10To11`: `ALTER TABLE autonomous_objectives ADD
+COLUMN gapDerived INTEGER NOT NULL DEFAULT 0`, then one backfill `UPDATE … SET gapDerived = 1 WHERE
+sourceKey LIKE 'gap:%'` — still the only reader of the legacy key format. The `DEFAULT 0` stays
+(SQLite refuses a `NOT NULL` add without one) and is pinned by 
+`aBrandNewDatabaseStoresTheRightFlagForGapAndOwnerObjectives` (`PRAGMA table_info` default `0`, a row
+written without the column reads `false`, a queued gap reads `true`, an owner objective reads `false`).
+
+Measured: `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` →
+**BUILD SUCCESSFUL in 14m 35s, EXIT=0**, fresh JUnit XML at 09:31 → **143 tests, 0 failures,
+0 errors, 0 skipped**. No assertion was skipped or weakened; the only assertions removed were the
+`null` origin case (the parameter is no longer nullable) and `ObjectiveOrigin.from(...)` round-trips
+(the parser no longer exists). A fake `null` gap flag cannot exist either.
+
+**Not verified:** nothing re-ran on a device or emulator, so no real installed 10 → 11 upgrade was
+observed; no APK was rebuilt or installed. Finding (c) — the shared `ObjectiveTableV10` rewind helper —
+is deliberately unchanged. Delivered as **one commit**: the flag is the storage the step-1 insertion
+writes, so a step-1-only commit would store the string `GAP` and be reverted by the next commit,
+adding review noise instead of an independently verifiable state.
+
 ## 2026-12-05 — Every objective construction site's origin audited
 
 Main source constructs `AutonomousObjectiveEntity` in six places, all in

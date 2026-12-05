@@ -1,7 +1,6 @@
 package com.aura.ai.autonomy
 
 import com.aura.ai.data.local.entity.ObjectiveCategory
-import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectivePriority
 
 /**
@@ -45,8 +44,6 @@ object DevelopmentGapPolicy {
             priority = priority,
             // Code-producing work is always owner-gated, whatever the severity.
             requiresApproval = true,
-            // Stored on the objective, so the loop guard never has to parse the key.
-            origin = ObjectiveOrigin.GAP,
         )
     }
 

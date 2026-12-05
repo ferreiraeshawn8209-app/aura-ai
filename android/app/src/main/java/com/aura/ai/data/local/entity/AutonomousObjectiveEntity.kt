@@ -25,38 +25,22 @@ data class AutonomousObjectiveEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     val completedAt: Long? = null,
     /**
-     * Where this objective came from, stored so no other component has to infer it.
+     * True when an observed development gap created this objective; false for every other one.
      *
-     * The gap provenance used to be read from the `sourceKey` prefix ("gap:") by
+     * The gap-derived classification used to be read from the `sourceKey` prefix ("gap:") by
      * DevelopmentProposalPolicy, which silently coupled that policy to the key format another
      * component writes. It is now a column: existing rows are backfilled once by the 10 → 11
-     * migration, and afterwards nothing parses the key.
+     * migration, and afterwards nothing parses the key. Planned, owner-authored and follow-up
+     * objectives — and a row written before this column existed — are all `false`.
      */
-    @ColumnInfo(defaultValue = "'PLANNED'")
-    val origin: String = ObjectiveOrigin.PLANNED.name,
+    @ColumnInfo(defaultValue = "0")
+    val gapDerived: Boolean = false,
 )
 
 enum class ObjectiveStatus { QUEUED, ACTIVE, AWAITING_APPROVAL, COMPLETED, BLOCKED }
 
 enum class ObjectivePriority { LOW, NORMAL, HIGH, CRITICAL }
 
-/**
- * How an objective came to exist. Persisted as a String in [AutonomousObjectiveEntity.origin], so
- * the column can be added to an installed database without rewriting any row's meaning.
- *
- * [GAP] means an observed development gap created it; [PLANNED] is every planned, owner-authored
- * or follow-up objective, and is also the value a row written before this column existed keeps.
- */
-enum class ObjectiveOrigin {
-    PLANNED,
-    GAP;
-
-    companion object {
-        /** Parses a stored value; a null or unknown one is [PLANNED], the pre-column default. */
-        fun from(stored: String?): ObjectiveOrigin =
-            entries.firstOrNull { it.name == stored?.trim() } ?: PLANNED
-    }
-}
 
 /**
  * Label vocabulary for objectives. Persisted as a String, so adding values needs no Room migration.

@@ -7,7 +7,7 @@ import com.aura.ai.coding.domain.RepositoryInfo
 import com.aura.ai.coding.domain.TestResult
 import com.aura.ai.coding.domain.repository.DispatchReadiness
 import com.aura.ai.coding.domain.repository.ICodingRepository
-import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
@@ -96,7 +96,7 @@ class CapabilityBaselineUpgradeTest {
         before.close()
 
         val upgraded = Room.databaseBuilder(context, T1000Database::class.java, NAME)
-            .addMigrations(SelfDevelopmentRunMigration9To10(), ObjectiveOriginMigration10To11())
+            .addMigrations(SelfDevelopmentRunMigration9To10(), ObjectiveGapDerivedMigration10To11())
             .build()
         val dao = upgraded.autonomousWorkDao()
         val ledger = SelfDevelopmentLedger(RoomSelfDevelopmentRunStore(dao))

@@ -1,3 +1,55 @@
+## The loop guard reads a Boolean flag; the seed no longer carries provenance — 2026-12-05
+
+The review of the stored provenance was acted on for two of its three findings. The third (the
+shared `ObjectiveTableV10` rewind helper) was deliberately left unchanged.
+
+**Change.**
+
+- `ObjectiveOrigin` (`PLANNED | GAP`) and its `from()` parser are **gone**. `AutonomousObjectiveEntity`
+  now has `gapDerived: Boolean = false` in the same last position, `@ColumnInfo(defaultValue = "0")`,
+  so no constructor breaks.
+- `MasterMissionPolicy.Seed.origin` is **gone** (and its `ObjectiveOrigin` import). The gap-derived
+  classification is now set where the `Gap` is actually known: the objective insertion inside
+  `queueDevelopmentGaps` passes `gapDerived = true`. The other five insert sites pass
+  `gapDerived = false` explicitly, with a reason where it is not obvious.
+- `DevelopmentProposalPolicy`: `isGapDerived(gapDerived: Boolean)`,
+  `queuesFollowUp(gapDerived, gap)`, and the repository guard passes `objective.gapDerived`. No
+  `ObjectiveOrigin` import and no `.name` conversion remains.
+- Migration 10 → 11 is now `data/local/ObjectiveGapDerivedMigration10To11.kt` (file and class
+  renamed): `ALTER TABLE autonomous_objectives ADD COLUMN gapDerived INTEGER NOT NULL DEFAULT 0`, then
+  one backfill `UPDATE autonomous_objectives SET gapDerived = 1 WHERE sourceKey LIKE 'gap:%'`. The
+  backfill is still the only place the legacy key format is read. `DEFAULT 0` stays because SQLite
+  rejects a `NOT NULL` add without a default, and the entity default is the same `false`.
+- Tests updated: `DevelopmentProposalPolicyTest` (flag-based guard, renamed
+  `theLoopGuardReadsTheStoredFlagAndNeverTheSourceKey`), `AutonomousMissionRepositoryTest`
+  (renamed `aBrandNewDatabaseStoresTheRightFlagForGapAndOwnerObjectives`, `PRAGMA table_info` now
+  expects default `0`), `DatabaseMigrationTest` (exact `ALTER` + `UPDATE` SQL),
+  `DatabaseMigrationSequenceTest` (import + three flag assertions), `SelfDevelopmentRunMigrationTest`,
+  `CapabilityBaselineUpgradeTest`, and the `ObjectiveTableV10` KDoc.
+
+**Measured (automated, CPU, offline).**
+
+`./gradlew :app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` →
+**BUILD SUCCESSFUL in 14m 35s, EXIT=0**; JUnit XML freshly written at 09:31 sums to **143 tests,
+0 failures, 0 errors, 0 skipped**. `:app:compileDebugKotlin` and
+`:app:compileDebugUnitTestKotlin` both succeeded in the same run (only the pre-existing
+`FinanceViewModel` annotation-target warning and the Kotlin 1.9 deprecation warning appeared).
+No assertion was skipped or weakened. The two assertions that are gone could no longer exist: the
+`ObjectiveOrigin.from(...)` round-trips (the parser was removed as asked) and the `null` origin case
+(the parameter is no longer nullable). A Boolean column cannot hold an unknown value, so nothing
+silently tolerates one.
+
+**Not verified / not done.**
+
+- **No device or emulator upgraded a real database.** Robolectric's SQLite only; no APK was rebuilt or
+  installed and the owner has not approved a digest.
+- **Delivered as one commit**, not two: the Boolean flag is the storage the step-1 gap insertion
+  writes, so a step-1-only commit would store the string `GAP` and be reverted by step 2. That is a
+  non-compiling-or-throwaway intermediate, not an independently reviewable state; keeping one commit
+  keeps every intermediate state buildable.
+- Finding (c) — a single generic rewind helper shared by the three test files — is **unchanged** by
+  request.
+
 ## The loop guard reads a stored provenance, not the objective's source key — 2026-12-05
 
 The `UNVERIFIED_CANDIDATE` loop guard keyed off the objective's `sourceKey` starting with

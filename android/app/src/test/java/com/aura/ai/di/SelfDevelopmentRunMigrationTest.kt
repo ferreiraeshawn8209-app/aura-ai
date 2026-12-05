@@ -2,7 +2,7 @@ package com.aura.ai.di
 
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
@@ -99,7 +99,7 @@ class SelfDevelopmentRunMigrationTest {
                 SelfDevelopmentRunMigration7To8(),
                 WorkflowDispatchClaimMigration8To9(),
                 SelfDevelopmentRunMigration9To10(),
-                ObjectiveOriginMigration10To11(),
+                ObjectiveGapDerivedMigration10To11(),
             )
             .build()
         val dao = upgraded.autonomousWorkDao()

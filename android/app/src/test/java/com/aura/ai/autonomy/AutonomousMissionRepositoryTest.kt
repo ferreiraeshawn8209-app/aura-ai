@@ -13,7 +13,6 @@ import com.aura.ai.core.security.SecureStorage
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
 import com.aura.ai.data.local.entity.ObjectiveCategory
-import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectivePriority
 import com.aura.ai.data.local.entity.ObjectiveStatus
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
@@ -200,9 +199,9 @@ class AutonomousMissionRepositoryTest {
                 status = ObjectiveStatus.AWAITING_APPROVAL.name,
                 requiresOwnerApproval = true,
                 sourceKey = "gap:unverified_candidate:aura/self-dev-3-make-the-candidate-branch-verifiable",
-                // The provenance a gap-derived objective is stored with; the guard reads this,
+                // The flag a gap-derived objective is stored with; the guard reads this,
                 // not the source key above.
-                origin = ObjectiveOrigin.GAP.name,
+                gapDerived = true,
             ),
         )
         coding.candidateResolves = false
@@ -254,21 +253,20 @@ class AutonomousMissionRepositoryTest {
         assertEquals(1, repository.queueDevelopmentGaps(listOf(signal)))
         val objective = database.autonomousMissionDao().allObjectives().single()
 
-        // The provenance is stored on the objective itself, so no policy parses its source key.
-        assertEquals(ObjectiveOrigin.GAP.name, objective.origin)
-        assertEquals(ObjectiveOrigin.GAP, ObjectiveOrigin.from(objective.origin))
+        // The classification is stored on the objective itself, so no policy parses its key.
+        assertTrue(objective.gapDerived)
         // Re-observing the same gap is still deduplicated by the unique source key.
         assertEquals(0, repository.queueDevelopmentGaps(listOf(signal)))
         assertEquals(1, database.autonomousMissionDao().allObjectives().size)
     }
 
     @Test
-    fun aBrandNewDatabaseStoresTheRightOriginForGapAndOwnerObjectives() = runBlocking {
+    fun aBrandNewDatabaseStoresTheRightFlagForGapAndOwnerObjectives() = runBlocking {
         // This database was created by Room at the current version with no migration chain, so it
         // is the schema a fresh install gets: 3 → 4 plus 10 → 11 is never run here. A row written
-        // the way code did before the origin column existed must therefore keep the same default
-        // the entity declares.
-        assertEquals("'PLANNED'", columnDefault("origin"))
+        // the way code did before the gapDerived column existed must therefore keep the same
+        // default the entity declares.
+        assertEquals("0", columnDefault("gapDerived"))
 
         val withoutOrigin = database.autonomousMissionDao().insertObjective(
             AutonomousObjectiveEntity(
@@ -278,10 +276,7 @@ class AutonomousMissionRepositoryTest {
                 sourceKey = "self-dev:written-without-an-origin",
             ),
         )
-        assertEquals(
-            ObjectiveOrigin.PLANNED.name,
-            database.autonomousMissionDao().objective(withoutOrigin)!!.origin,
-        )
+        assertFalse(database.autonomousMissionDao().objective(withoutOrigin)!!.gapDerived)
 
         // Through the production repository, an observed gap is stored as gap-derived …
         assertEquals(
@@ -298,7 +293,7 @@ class AutonomousMissionRepositoryTest {
         )
         val fromGap = database.autonomousMissionDao().allObjectives()
             .single { it.sourceKey.startsWith("gap:") }
-        assertEquals(ObjectiveOrigin.GAP.name, fromGap.origin)
+        assertTrue(fromGap.gapDerived)
 
         // … and an owner-authored objective is not, even though it needs approval too.
         assertTrue(
@@ -312,11 +307,10 @@ class AutonomousMissionRepositoryTest {
                 ),
             ),
         )
-        assertEquals(
-            ObjectiveOrigin.PLANNED.name,
+        assertFalse(
             database.autonomousMissionDao().allObjectives()
                 .single { it.sourceKey == "master:owner-income-idea" }
-                .origin,
+                .gapDerived,
         )
     }
 

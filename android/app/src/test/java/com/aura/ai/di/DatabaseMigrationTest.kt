@@ -2,7 +2,7 @@ package com.aura.ai.di
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
-import com.aura.ai.data.local.ObjectiveOriginMigration10To11
+import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000_SCHEMA_VERSION
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -172,20 +172,20 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun migration10To11AddsTheObjectiveOriginAndBackfillsTheLegacyGapKeysOnce() {
+    fun migration10To11AddsTheGapDerivedFlagAndBackfillsTheLegacyGapKeysOnce() {
         val database = mock<SupportSQLiteDatabase>()
 
-        ObjectiveOriginMigration10To11().migrate(database)
+        ObjectiveGapDerivedMigration10To11().migrate(database)
 
         val statements = argumentCaptor<String>()
         verify(database, times(2)).execSQL(statements.capture())
         assertEquals(
-            "ALTER TABLE autonomous_objectives ADD COLUMN origin TEXT NOT NULL DEFAULT 'PLANNED'",
+            "ALTER TABLE autonomous_objectives ADD COLUMN gapDerived INTEGER NOT NULL DEFAULT 0",
             statements.firstValue,
         )
         // This one-off backfill is the only place the legacy key format is still read.
         assertEquals(
-            "UPDATE autonomous_objectives SET origin = 'GAP' WHERE sourceKey LIKE 'gap:%'",
+            "UPDATE autonomous_objectives SET gapDerived = 1 WHERE sourceKey LIKE 'gap:%'",
             statements.secondValue,
         )
         assertTrue(statements.allValues.none { it.contains("DROP", ignoreCase = true) })

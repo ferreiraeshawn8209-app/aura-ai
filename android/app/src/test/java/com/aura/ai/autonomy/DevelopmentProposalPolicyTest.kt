@@ -1,7 +1,6 @@
 package com.aura.ai.autonomy
 
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
-import com.aura.ai.data.local.entity.ObjectiveOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -98,10 +97,10 @@ class DevelopmentProposalPolicyTest {
         // expected state rather than a new observation.
         val objective = objectiveFromGap()
 
-        assertEquals(ObjectiveOrigin.GAP.name, objective.origin)
+        assertTrue(objective.gapDerived)
         assertFalse(
             DevelopmentProposalPolicy.queuesFollowUp(
-                ObjectiveOrigin.from(objective.origin),
+                objective.gapDerived,
                 DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
             ),
         )
@@ -114,13 +113,13 @@ class DevelopmentProposalPolicyTest {
 
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                ObjectiveOrigin.from(buildFailure.origin),
+                buildFailure.gapDerived,
                 DevelopmentGapPolicy.SignalKind.BUILD_FAILED,
             ),
         )
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                ObjectiveOrigin.from(testFailure.origin),
+                testFailure.gapDerived,
                 DevelopmentGapPolicy.SignalKind.TESTS_FAILED,
             ),
         )
@@ -130,26 +129,24 @@ class DevelopmentProposalPolicyTest {
     fun anObjectiveThatDidNotComeFromAGapKeepsTheExistingBehaviour() {
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                ObjectiveOrigin.PLANNED,
+                false,
                 DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
             ),
         )
-        assertTrue(DevelopmentProposalPolicy.queuesFollowUp(null, DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE))
-        assertFalse(DevelopmentProposalPolicy.isGapDerived(ObjectiveOrigin.PLANNED))
-        assertFalse(DevelopmentProposalPolicy.isGapDerived(null))
-        assertTrue(DevelopmentProposalPolicy.isGapDerived(ObjectiveOrigin.GAP))
+        assertFalse(DevelopmentProposalPolicy.isGapDerived(false))
+        assertTrue(DevelopmentProposalPolicy.isGapDerived(true))
     }
 
     @Test
-    fun theLoopGuardReadsTheStoredOriginAndNeverTheSourceKey() {
+    fun theLoopGuardReadsTheStoredFlagAndNeverTheSourceKey() {
         // A key that still reads like a legacy gap key decides nothing here: the guard reads the
-        // stored origin. Rows written before that column existed are backfilled from this same key
+        // stored flag. Rows written before that column existed are backfilled from this same key
         // exactly once, by the 10 → 11 migration, so runtime code never parses it.
-        val legacyKeyButPlanned = objectiveFromGap().copy(origin = ObjectiveOrigin.PLANNED.name)
+        val legacyKeyButNotGapDerived = objectiveFromGap().copy(gapDerived = false)
 
         assertTrue(
             DevelopmentProposalPolicy.queuesFollowUp(
-                ObjectiveOrigin.from(legacyKeyButPlanned.origin),
+                legacyKeyButNotGapDerived.gapDerived,
                 DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
             ),
         )
@@ -166,7 +163,8 @@ class DevelopmentProposalPolicyTest {
             priority = seed.priority.name,
             requiresOwnerApproval = true,
             sourceKey = seed.key,
-            origin = seed.origin.name,
+            // A gap always makes a gap-derived objective, exactly what the repository stores.
+            gapDerived = true,
         )
     }
 

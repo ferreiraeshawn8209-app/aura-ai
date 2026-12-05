@@ -1,7 +1,5 @@
 package com.aura.ai.autonomy
 
-import com.aura.ai.data.local.entity.ObjectiveOrigin
-
 /**
  * Turns one observed development gap into a bounded implementation proposal: the files a step
  * may read, the ordered steps, and the evidence that would prove the change.
@@ -24,10 +22,10 @@ import com.aura.ai.data.local.entity.ObjectiveOrigin
  * objective id, forever. That stop is expected until the proposal is implemented, so it must not
  * become another objective; other kinds are real new observations and still are queued.
  *
- * The provenance is read from the objective's stored [ObjectiveOrigin], never from its
- * `sourceKey`: that key is another component's text and its format is not a contract this policy
- * may depend on. A row from before the origin column existed is backfilled by the 10 → 11
- * migration, so nothing here has to parse the key either.
+ * Whether the objective came from a gap is read from its stored flag, never from its `sourceKey`:
+ * that key is another component's text and its format is not a contract this policy may depend on.
+ * A row from before the column existed is backfilled by the 10 → 11 migration, so nothing here
+ * has to parse the key either.
  */
 object DevelopmentProposalPolicy {
 
@@ -70,7 +68,7 @@ object DevelopmentProposalPolicy {
     )
 
     /** True when an objective was itself derived from an observed gap. */
-    fun isGapDerived(origin: ObjectiveOrigin?): Boolean = origin == ObjectiveOrigin.GAP
+    fun isGapDerived(gapDerived: Boolean): Boolean = gapDerived
 
     /**
      * The proposal for one observed gap, or null when the gap recorded no observation.
@@ -102,10 +100,10 @@ object DevelopmentProposalPolicy {
      * other gap is a real new observation and is queued as before.
      */
     fun queuesFollowUp(
-        objectiveOrigin: ObjectiveOrigin?,
+        gapDerived: Boolean,
         gap: DevelopmentGapPolicy.SignalKind?,
     ): Boolean = !(
-        isGapDerived(objectiveOrigin) &&
+        isGapDerived(gapDerived) &&
             gap == DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE
         )
 

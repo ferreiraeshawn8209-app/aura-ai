@@ -7,7 +7,6 @@ import com.aura.ai.data.local.entity.AutonomousActivityEntity
 import com.aura.ai.data.local.entity.AutonomousMissionEntity
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
 import com.aura.ai.data.local.entity.ObjectiveCategory
-import com.aura.ai.data.local.entity.ObjectiveOrigin
 import com.aura.ai.data.local.entity.ObjectivePriority
 import com.aura.ai.data.local.entity.ObjectiveStatus
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
@@ -127,7 +126,7 @@ class AutonomousMissionRepository @Inject constructor(
                     priority = seed.priority.name,
                     requiresOwnerApproval = seed.requiresApproval,
                     sourceKey = seed.key,
-                    origin = seed.origin.name,
+                    gapDerived = false,
                 ),
             )
         }
@@ -142,7 +141,7 @@ class AutonomousMissionRepository @Inject constructor(
                     sourceKey = "existing-research:${goal.id}",
                     // Adopting an existing research goal is planned work, never gap-derived:
                     // stated rather than left to the column default.
-                    origin = ObjectiveOrigin.PLANNED.name,
+                    gapDerived = false,
                 ),
             )
         }
@@ -309,7 +308,9 @@ class AutonomousMissionRepository @Inject constructor(
                     priority = seed.priority.name,
                     requiresOwnerApproval = true,
                     sourceKey = seed.key,
-                    origin = seed.origin.name,
+                    // Every gap makes a gap-derived objective; the flag is set here, where the
+                    // gap is known, instead of being carried through the seed.
+                    gapDerived = true,
                 ),
             )
             if (rowId == -1L) continue
@@ -353,7 +354,7 @@ class AutonomousMissionRepository @Inject constructor(
                 // Forced, not taken from the caller: an owner-authored objective is never auto-run.
                 requiresOwnerApproval = true,
                 sourceKey = seed.key,
-                origin = seed.origin.name,
+                gapDerived = false,
             ),
         )
         if (rowId == -1L) return false
@@ -498,7 +499,7 @@ class AutonomousMissionRepository @Inject constructor(
             // The provenance is the one stored on the objective, not its source key.
             if (
                 DevelopmentProposalPolicy.queuesFollowUp(
-                    ObjectiveOrigin.from(objective.origin),
+                    objective.gapDerived,
                     signal.kind,
                 )
             ) {
@@ -566,7 +567,7 @@ class AutonomousMissionRepository @Inject constructor(
                 priority = seed.priority.name,
                 requiresOwnerApproval = seed.requiresApproval,
                 sourceKey = seed.key,
-                origin = seed.origin.name,
+                gapDerived = false,
             ),
         )
     }
@@ -603,7 +604,7 @@ class AutonomousMissionRepository @Inject constructor(
                 sourceKey = MasterMissionPolicy.followUpKey(active.id),
                 // A follow-up evaluation comes from a completed objective, not from an
                 // observed gap, so it is planned work like every other derived objective.
-                origin = ObjectiveOrigin.PLANNED.name,
+                gapDerived = false,
             ),
         )
         ledger.recordDecision(

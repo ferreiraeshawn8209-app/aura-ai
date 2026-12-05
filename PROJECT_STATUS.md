@@ -6,7 +6,8 @@ assert the nine steps are contiguous, and upgrade real file-backed Room database
 the existing 5/6/7/8 starts) to v10, asserting saved memory and research rows survive. Dispatch
 claims stay single-statement `INSERT OR IGNORE` / conditional takeover and are covered by
 `RoomDispatchClaimStoreTest`. `com.aura.ai.di.*` → 19 tests, 0 failures; DAO + autonomy suites →
-BUILD SUCCESSFUL. Not verified: no device/emulator upgrade, no real CI dispatch.
+BUILD SUCCESSFUL. Not verified: no device/emulator upgrade, no real CI dispatch. Committed as
+`22ae374` on `feature/desktop-app`.
 
 ## 2026-12-04 — Self-development runs are compared on a capability key, so a baseline can exist
 

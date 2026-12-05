@@ -24,6 +24,9 @@ suite includes the 114-test autonomy run from the capability baseline).
 **Not verified.** No Android device or emulator upgraded an installed v1–v9 database; Robolectric's
 SQLite is not the device engine, and no real GitHub CI run was dispatched.
 
+Committed as `22ae374` on `feature/desktop-app` (46 files: the autonomy engine and its tests, the DB
+chain, `DatabaseModule`, `T1000Database`, these docs). Unrelated modified files were left unstaged.
+
 ## A verified run finally has a baseline: compare on a stable capability key — 2026-12-04
 
 Aura-only task (Android autonomy). The measured comparison added earlier could never find a

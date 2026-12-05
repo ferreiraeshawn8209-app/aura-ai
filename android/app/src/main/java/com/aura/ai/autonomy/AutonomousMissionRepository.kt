@@ -140,6 +140,9 @@ class AutonomousMissionRepository @Inject constructor(
                     priority = ObjectivePriority.NORMAL.name,
                     researchGoalId = goal.id,
                     sourceKey = "existing-research:${goal.id}",
+                    // Adopting an existing research goal is planned work, never gap-derived:
+                    // stated rather than left to the column default.
+                    origin = ObjectiveOrigin.PLANNED.name,
                 ),
             )
         }
@@ -598,6 +601,9 @@ class AutonomousMissionRepository @Inject constructor(
                 priority = ObjectivePriority.NORMAL.name,
                 requiresOwnerApproval = false,
                 sourceKey = MasterMissionPolicy.followUpKey(active.id),
+                // A follow-up evaluation comes from a completed objective, not from an
+                // observed gap, so it is planned work like every other derived objective.
+                origin = ObjectiveOrigin.PLANNED.name,
             ),
         )
         ledger.recordDecision(

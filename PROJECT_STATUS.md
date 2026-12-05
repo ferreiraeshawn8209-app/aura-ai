@@ -1,3 +1,14 @@
+## 2026-12-05 — Every objective construction site's origin audited
+
+Main source constructs `AutonomousObjectiveEntity` in six places, all in
+`AutonomousMissionRepository`, with `AutonomousMissionDao.insertObjective` the only insert: foundational
+seeds, existing research goals, `queueDevelopmentGaps` (`GAP` via `Gap.toSeed()`), `queueOwnerObjective`,
+`replenishQueue`, and the `complete` follow-up evaluation. The two that had been relying on the column
+default (existing research goal, follow-up evaluation) now pass `PLANNED` explicitly with a one-line
+reason; both were already correct. No `.copy()` resets `origin`, and no other module, debug source set or
+test constructs the entity. `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` → **143 tests, 0 failures,
+0 errors, 0 skipped** (BUILD SUCCESSFUL in 2m 43s).
+
 ## 2026-12-05 — The loop guard reads a stored provenance, not the source key
 
 `DevelopmentProposalPolicy.queuesFollowUp` no longer infers "this objective came from a gap" from

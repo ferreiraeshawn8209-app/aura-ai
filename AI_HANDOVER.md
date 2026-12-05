@@ -60,7 +60,27 @@ own value), asserts such a row reads back `PLANNED`, and then asserts that throu
 repository a queued gap stores `GAP` while an owner-authored objective stores `PLANNED`. Rerun after
 that test → **143 tests, 0 failures, 0 errors, 0 skipped**; every earlier assertion was left intact.
 
-**Full suite (run 2026-12-05 06:52).**
+**Every construction site audited (2026-12-05 07:00).**
+
+Main source (tests excluded) constructs `AutonomousObjectiveEntity` in exactly **six** places, all in
+`AutonomousMissionRepository`, and `AutonomousMissionDao.insertObjective` is the only insert:
+
+| Site | Provenance | Correct? |
+| --- | --- | --- |
+| `ensureInitialized` foundational seeds | `seed.origin.name` (`PLANNED`) | yes |
+| `ensureInitialized` existing research goal | `ObjectiveOrigin.PLANNED.name`, now explicit | yes — never gap-derived |
+| `queueDevelopmentGaps` | `seed.origin.name` from `Gap.toSeed()` (`GAP`) | yes |
+| `queueOwnerObjective` | `seed.origin.name` (`PLANNED`) | yes |
+| `replenishQueue` | `seed.origin.name` (`PLANNED`) | yes |
+| `complete` follow-up evaluation | `ObjectiveOrigin.PLANNED.name`, now explicit | yes — comes from a completed objective, not a gap |
+
+The last two used to get the value from the column default. They were correct, but a reader could not
+tell intent from silence, so both now pass `PLANNED` explicitly with a one-line reason. No `.copy()` call
+resets `origin`, and no other module, debug source set or test source constructs the entity.
+Rerun `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` → **BUILD SUCCESSFUL in 2m 43s, 143 tests, 0 failures,
+0 errors, 0 skipped**.
+
+**Full suite (run 2026-12-05 06:52, before this explicit-only edit).**
 
 - `:app:testDebugUnitTest` with no filter → **BUILD SUCCESSFUL in 2m 15s**, all 223 result files
   freshly written by that run, **1152 tests, 0 failures, 0 errors, 2 skipped**. No other test in the

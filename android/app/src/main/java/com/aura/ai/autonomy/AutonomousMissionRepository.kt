@@ -469,31 +469,37 @@ class AutonomousMissionRepository @Inject constructor(
     ): Int {
         val signals = mutableListOf<DevelopmentGapPolicy.Signal>()
         outcome.gap?.let { signals += DevelopmentGapPolicy.Signal(it, outcome.reason) }
-        val inspection = gapInspection.inspect(target, plan.branch)
+        val inspection = inspectForRetry(objective, plan, target)
         signals += inspection.signals
+        val baseCommit = inspection.baseCommit
+        val candidateCommit = inspection.candidateCommit
+        if (!inspection.reused && inspection.complete && baseCommit != null && candidateCommit != null) {
+            // The evidence is stored before the proposals so the next retry can use it. It
+            // describes only what this pass read; it never completes or verifies the run.
+            ledger.recordInspection(objective.id, baseCommit, candidateCommit)
+        }
         ledger.recordDecision(
             objectiveId = objective.id,
-            message = "Read-only inspection pass finished for the blocked objective.",
+            message = if (inspection.reused) {
+                "Reused the recorded read-only inspection for this blocked objective."
+            } else {
+                "Read-only inspection pass finished for the blocked objective."
+            },
             detail = inspection.summary,
         )
         if (signals.isEmpty()) return 0
 
-                    // The plan is kept with the observation: a title alone tells the owner nothing about
-            // what to change or how it would be checked. Recording each proposal is a durable
-            // decision, not a write, a build or a test. A retry of the same blocked objective
-            // replays the recorded plan instead of appending a second identical copy of it.
-            val queueable = mutableListOf<DevelopmentGapPolicy.Signal>()
-            for (signal in signals) {
-                DevelopmentGapPolicy.identify(listOf(signal)).firstOrNull()
-                    ?.let(DevelopmentProposalPolicy::propose)
-                    ?.let { proposal -> ledger.recordProposalOnce(objective.id, proposal) }
+        // The plan is kept with the observation: a title alone tells the owner nothing about
+        // what to change or how it would be checked. Recording each proposal is a durable
+        // decision, not a write, a build or a test. A retry of the same blocked objective
+        // replays the recorded plan instead of appending a second identical copy of it.
+        val queueable = mutableListOf<DevelopmentGapPolicy.Signal>()
+        for (signal in signals) {
+            DevelopmentGapPolicy.identify(listOf(signal)).firstOrNull()
+                ?.let(DevelopmentProposalPolicy::propose)
+                ?.let { proposal -> ledger.recordProposalOnce(objective.id, proposal) }
             // The provenance is the one stored on the objective, not its source key.
-            if (
-                DevelopmentProposalPolicy.queuesFollowUp(
-                    objective.gapDerived,
-                    signal.kind,
-                )
-            ) {
+            if (DevelopmentProposalPolicy.queuesFollowUp(objective.gapDerived, signal.kind)) {
                 queueable += signal
             }
         }
@@ -523,6 +529,40 @@ class AutonomousMissionRepository @Inject constructor(
         )
         return queued
     }
+
+    /**
+     * The read-only inspection for a blocked run: either a fresh pass, or the evidence an earlier
+     * pass recorded when that evidence still describes the same workspace.
+     *
+     * Reuse never rests on "the same objective" or "the same commit": the run must be pinned,
+     * the recorded pass must have completed every read, the default branch head it read must still
+     * be the current one, and the evidence must be young enough. Anything else — no record, a
+     * changed commit, a moved base branch, missing or stale evidence — runs the inspection again
+     * for the stated reason, which is kept in the audit log.
+     */
+    private suspend fun inspectForRetry(
+        objective: AutonomousObjectiveEntity,
+        plan: SelfDevelopmentPolicy.Plan,
+        target: String,
+    ): DevelopmentGapInspection.Report =
+        when (val decision = InspectionEvidencePolicy.decide(ledger.run(objective.id))) {
+            is InspectionEvidencePolicy.Decision.Inspect ->
+                gapInspection.inspect(target, plan.branch, decision.reason)
+            is InspectionEvidencePolicy.Decision.CheckBase -> {
+                val base = gapInspection.baseHead(target)
+                if (InspectionEvidencePolicy.matchesBase(decision.evidence, base)) {
+                    gapInspection.reusedReport(decision.evidence, decision.reason)
+                } else {
+                    gapInspection.inspect(
+                        target,
+                        plan.branch,
+                        decision.reason + "; the base branch head is now " +
+                            "${base?.take(12) ?: "unreadable"} instead of " +
+                            decision.evidence.baseCommit.take(12),
+                    )
+                }
+            }
+        }
 
     /** Approval-only work must never appear as if it were running automatically. */
     private suspend fun markAwaitingApproval() {

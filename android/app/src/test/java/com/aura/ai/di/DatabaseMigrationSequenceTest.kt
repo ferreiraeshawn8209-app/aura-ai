@@ -5,6 +5,7 @@ import androidx.room.migration.Migration
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
+import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.MemoryEntity
@@ -196,6 +197,11 @@ class DatabaseMigrationSequenceTest {
             // 10 → 11 backfills the legacy key once, so the queued gap objective keeps its
             // provenance and the loop guard still recognises it after the upgrade.
             assertTrue(upgraded.autonomousMissionDao().objective(gapObjective)!!.gapDerived)
+            // 11 → 12 adds the inspection evidence as nullable columns: an upgraded run
+            // records none, so the next retry inspects instead of reusing something unseen.
+            assertNull(run.inspectionBaseCommit)
+            assertNull(run.inspectionCommit)
+            assertNull(run.inspectionRecordedAt)
             // A planned row is not turned into a gap-derived one by the same backfill.
             assertFalse(upgraded.autonomousMissionDao().objective(seededObjectiveId)!!.gapDerived)
             assertEquals(1, upgraded.autonomousWorkDao().insertDispatchClaim(claim("acme/app/2/main/sha")))
@@ -378,7 +384,8 @@ class DatabaseMigrationSequenceTest {
 
         val MIGRATIONS: Array<Migration> =
             UP_TO_EIGHT + WorkflowDispatchClaimMigration8To9() +
-                SelfDevelopmentRunMigration9To10() + ObjectiveGapDerivedMigration10To11()
+                SelfDevelopmentRunMigration9To10() + ObjectiveGapDerivedMigration10To11() +
+                SelfDevelopmentRunMigration11To12()
 
 
         const val V6_COLUMNS =

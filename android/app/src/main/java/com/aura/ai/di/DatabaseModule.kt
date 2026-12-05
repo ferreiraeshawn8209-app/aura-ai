@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
+import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -50,6 +51,7 @@ object DatabaseModule {
         WorkflowDispatchClaimMigration8To9(),
         SelfDevelopmentRunMigration9To10(),
         ObjectiveGapDerivedMigration10To11(),
+        SelfDevelopmentRunMigration11To12(),
     )
 
     @Singleton

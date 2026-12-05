@@ -241,6 +241,22 @@ class SelfDevelopmentLedger @Inject constructor(
     }
 
     /**
+     * Stores the evidence of the read-only inspection that just finished for this objective's run,
+     * so a retry can tell whether its observation still describes the same workspace.
+     *
+     * It records evidence only. The run's status is untouched, so a stored inspection can never
+     * make a blocked run look verified; a retry still has to produce its own real results.
+     */
+    suspend fun recordInspection(
+        objectiveId: Long,
+        baseCommit: String,
+        candidateCommit: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        store.recordInspection(objectiveId, baseCommit, candidateCommit, now)
+    }
+
+    /**
      * Records one implementation proposal unless this objective already has the identical one.
      *
      * A blocked self-development objective is approved again after a retry, and the same

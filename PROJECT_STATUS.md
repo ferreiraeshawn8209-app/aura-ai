@@ -1,3 +1,19 @@
+## 2026-12-05 — A retry reuses a completed inspection only when its evidence matches
+
+`self_development_runs` stores the evidence of the last completed read-only inspection
+(`inspectionBaseCommit`, `inspectionCommit`, `inspectionRecordedAt`, all nullable; schema **11 → 12**,
+`SelfDevelopmentRunMigration11To12`, three `ALTER`s and no backfill). `DevelopmentGapInspection`
+resolves and reports the base head it read, the candidate commit, whether every read completed, and
+why it ran; `InspectionEvidencePolicy` (pure) decides reuse and `matchesBase` confirms the live base
+head, so a changed pinned commit, missing/incomplete/stale evidence, a moved base branch or a run
+without a pinned commit all inspect again for a stated reason. Reuse replaces a read only and never
+verifies the run; the audit log records both fresh and reused passes. Measured: 5 policy tests plus
+real-Room repository tests (no repeated `readFile`, no duplicate plan, run stays BLOCKED, changed
+commit re-inspects, incomplete pass records no evidence) and the migration/chain tests; full
+`com.aura.ai.autonomy.*` + `com.aura.ai.di.*` filter → **BUILD SUCCESSFUL, EXIT=0, 153 tests,
+0 failures, 0 errors, 0 skipped**. **Not verified:** no device or emulator upgraded a real database and
+nothing was installed.
+
 ## 2026-12-05 — Retrying a blocked observation replays its plan instead of copying it
 
 `SelfDevelopmentLedger.recordProposalOnce` appends an implementation proposal only when that exact

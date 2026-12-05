@@ -3,6 +3,7 @@ package com.aura.ai.di
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
+import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000_SCHEMA_VERSION
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -192,10 +193,36 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun migration11To12AddsTheInspectionEvidenceWithoutRewritingStoredRuns() {
+        val database = mock<SupportSQLiteDatabase>()
+
+        SelfDevelopmentRunMigration11To12().migrate(database)
+
+        val statements = argumentCaptor<String>()
+        verify(database, times(3)).execSQL(statements.capture())
+        assertEquals(
+            "ALTER TABLE self_development_runs ADD COLUMN inspectionBaseCommit TEXT",
+            statements.firstValue,
+        )
+        assertEquals(
+            "ALTER TABLE self_development_runs ADD COLUMN inspectionCommit TEXT",
+            statements.secondValue,
+        )
+        // Every column is nullable, so an upgraded run records no evidence it never observed.
+        assertEquals(
+            "ALTER TABLE self_development_runs ADD COLUMN inspectionRecordedAt INTEGER",
+            statements.thirdValue,
+        )
+        assertTrue(statements.allValues.none { it.contains("NOT NULL", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("UPDATE", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("DROP", ignoreCase = true) })
+    }
+
+    @Test
     fun theMigrationChainIsRegisteredInOrderFromVersionOneToTheCurrentVersion() {
         val migrations = DatabaseModule.T1000_MIGRATIONS
 
-        assertEquals(10, migrations.size)
+        assertEquals(11, migrations.size)
         migrations.forEachIndexed { index, migration ->
             assertEquals("step ${index + 1}", index + 1, migration.startVersion)
             assertEquals("step ${index + 1}", index + 2, migration.endVersion)

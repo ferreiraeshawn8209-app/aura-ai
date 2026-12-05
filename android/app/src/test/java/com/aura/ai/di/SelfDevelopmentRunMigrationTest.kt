@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
+import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -100,6 +101,7 @@ class SelfDevelopmentRunMigrationTest {
                 WorkflowDispatchClaimMigration8To9(),
                 SelfDevelopmentRunMigration9To10(),
                 ObjectiveGapDerivedMigration10To11(),
+                SelfDevelopmentRunMigration11To12(),
             )
             .build()
         val dao = upgraded.autonomousWorkDao()
@@ -120,6 +122,11 @@ class SelfDevelopmentRunMigrationTest {
         // 9 → 10 backfills the capability key from the review branch, so the run that was
         // recorded before the upgrade can still be a baseline.
         assertEquals("harden-memory-search", run.capability)
+        // 11 → 12 adds nullable evidence columns: an upgraded run records none, so its next
+        // retry inspects instead of reusing an observation that was never made.
+        assertNull(run.inspectionBaseCommit)
+        assertNull(run.inspectionCommit)
+        assertNull(run.inspectionRecordedAt)
 
         upgraded.close()
     }

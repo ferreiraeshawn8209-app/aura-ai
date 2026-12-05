@@ -1,3 +1,70 @@
+## A retry reuses a completed inspection only when its evidence still describes the workspace — 2026-12-05
+
+Next mission step, the cheaper offline capability. Every retry of a blocked run re-ran the whole
+read-only inspection: repository metadata, the candidate branch resolution and four file reads on the
+default branch — even when nothing had changed. Nothing recorded *what* the pass had observed, so
+"the same objective" or "the same commit" was all that could be compared, and neither says anything
+about the files, which live on the default branch.
+
+**Change — evidence, not a cache.**
+
+- `self_development_runs` gains `inspectionBaseCommit`, `inspectionCommit` and
+  `inspectionRecordedAt` (all nullable). Schema **11 → 12**
+  (`SelfDevelopmentRunMigration11To12`, three `ALTER … ADD COLUMN`, no backfill): an upgraded run
+  records no evidence, so its retry inspects rather than reuses something never observed.
+  `AutonomousWorkDao.recordInspection` writes only those three columns (`WHERE objectiveId`), so it
+  cannot restart the run, change its status or overwrite a recorded result;
+  `SelfDevelopmentRunStore` / `SelfDevelopmentLedger.recordInspection` delegate to it.
+- `DevelopmentGapInspection` now resolves the default branch head it reads at (one extra read) and
+  the candidate commit, and reports `baseCommit`, `candidateCommit`, `complete`, `reused` and
+  `reason`. `complete` requires the repository, the base head, the candidate commit **and every
+  inspection path** to have been read: a file it could not read might hold a marker now, so an
+  incomplete pass is never evidence.
+- New pure `autonomy/InspectionEvidencePolicy.kt` decides reuse: no run, no pinned commit, no
+  recorded evidence, a **changed pinned commit**, a base branch that cannot be read, negative or
+  older-than-`MAX_AGE_MS` (24 h) evidence each mean "inspect", for a stated reason. Otherwise it
+  returns `CheckBase`, and `matchesBase` must find the live base head identical to the recorded one.
+- `AutonomousMissionRepository.inspectForRetry` reads the live base head before reusing
+  (`DevelopmentGapInspection.baseHead`), reuses only when it matches, and otherwise inspects with a
+  reason that names both heads. A moved base branch is `inspect`, not reuse.
+- Audit history is preserved: a fresh pass is logged as before, a reuse adds "Reused the recorded
+  read-only inspection for this blocked objective." with the reason, and the earlier pass's line stays.
+  Reuse replaces a read only — it never completes or verifies the run.
+
+**Measured (automated, CPU, offline).**
+
+- `InspectionEvidencePolicyTest` (5 pure tests): unchanged commit + fresh completed evidence →
+  `CheckBase` and `matchesBase` true; changed pinned commit → inspect; missing run / unpinned run /
+  no recorded inspection → inspect; stale (past `MAX_AGE_MS`) and future-recorded evidence →
+  inspect; moved, blank or unreadable base head → `matchesBase` false.
+- `AutonomousMissionRepositoryTest` (real Room, real ledger, real repository): a failing test run
+  blocks with a pinned commit and records `inspectionCommit`/`inspectionBaseCommit`; the retry then
+  repeats **no** `readFile` call, appends no second plan, logs the reuse with "still pinned to",
+  keeps exactly one "inspection finished" line, and the run stays **BLOCKED**. A run whose pinned
+  commit was changed re-reads all four paths, logs "pinned candidate commit changed" and stores
+  evidence for the new commit. A pass whose base head could not be read records **no** evidence, and
+  the retry inspects again and never becomes VERIFIED.
+- Migration tests: `migration11To12AddsTheInspectionEvidenceWithoutRewritingStoredRuns` pins the three
+  `ALTER`s (no `NOT NULL`, no `UPDATE`, no `DROP`); the chain is 11 steps ending at schema 12;
+  `SelfDevelopmentRunMigrationTest` and `DatabaseMigrationSequenceTest` assert an upgraded run has
+  null evidence.
+- Full filter `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"` →
+  **BUILD SUCCESSFUL in 50s, EXIT=0**, fresh JUnit XML at 11:27 → **153 tests, 0 failures,
+  0 errors, 0 skipped** (was 144). The first run of the new tests failed 4 times, each for a real
+  reason that was fixed rather than asserted away: the scripted `readFile` echoed the path
+  `docs/TODO.md` into its content and so produced a marker and an extra objective; the retry keeps the
+  run's pinned commit, so "changed commit" is set up on the run row; and my "no fresh inspection line"
+  assertion contradicted the required audit history, which keeps the first pass's line.
+
+**Not verified / limitations.**
+
+- **No device or emulator** ran a real 11 → 12 upgrade and nothing was installed; Robolectric's SQLite
+  only.
+- The reuse window (24 h) and the base-head check are the only staleness bounds. A base branch that
+  advanced and was force-pushed back to the same commit within the window is indistinguishable from
+  an unchanged one; a push to another branch is not inspected at all, by design.
+- The decision is per objective: two objectives observing the same repository each inspect once.
+
 ## A retry of the same blocked observation replays its plan instead of copying it — 2026-12-05
 
 Next mission step after the flag change. Every time a blocked self-development objective is

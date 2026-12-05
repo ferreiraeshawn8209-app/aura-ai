@@ -24,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -282,6 +283,136 @@ class AutonomousMissionRepositoryTest {
     }
 
     @Test
+    fun anUnchangedPinnedCommitAndBaseReuseTheRecordedInspectionOnRetry() = runBlocking {
+        // The tests fail at the pinned commit, so the run blocks after pinning and the
+        // inspection reads the workspace once.
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:inspection-reuse",
+            ),
+        )
+        coding.failedTests = 1
+
+        repository.approveObjective(id)
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertEquals(CANDIDATE, run.candidateSha)
+        // The first pass recorded its evidence: both refs and when it finished.
+        assertEquals(CANDIDATE, run.inspectionCommit)
+        assertEquals(CANDIDATE, run.inspectionBaseCommit)
+        assertNotNull(run.inspectionRecordedAt)
+        val reads = coding.readFileCalls
+        val proposals = ledger.observeActivity(50).first()
+            .count { it.objectiveId == id && it.stage == SelfDevelopmentLedger.STEP_PROPOSAL }
+        assertTrue("the inspections never read a file", reads > 0)
+
+        // The owner asks for a fresh CI run; nothing the inspection observed has changed.
+        repository.retryWithFreshVerification(id)
+
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        // The file reads are the whole point: they were not repeated.
+        assertEquals(reads, coding.readFileCalls)
+        val activity = ledger.observeActivity(50).first()
+        val reused = activity.first { it.message.contains("Reused the recorded read-only inspection") }
+        assertTrue(reused.detail.contains("still pinned to"))
+        // The first pass's audit line is history and stays; the retry appended no second one.
+        assertEquals(
+            1,
+            activity.count { it.message.contains("Read-only inspection pass finished") },
+        )
+        // The same observations were replayed, so no new plan was appended.
+        assertEquals(
+            proposals,
+            activity.count { it.objectiveId == id && it.stage == SelfDevelopmentLedger.STEP_PROPOSAL },
+        )
+        // Reuse replaces a read; it never verifies the run.
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, ledger.run(id)!!.status)
+    }
+
+    @Test
+    fun aChangedPinnedCommitRunsTheInspectionAgain() = runBlocking {
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:inspection-changed-commit",
+            ),
+        )
+        coding.failedTests = 1
+
+        repository.approveObjective(id)
+        val reads = coding.readFileCalls
+        assertEquals(4, reads)
+
+        // The run now pins a different commit than the one its evidence describes, as a
+        // resumed attempt that pinned a moved branch would.
+        val recorded = requireNotNull(ledger.run(id))
+        assertEquals(CANDIDATE, recorded.inspectionCommit)
+        coding.commit = OTHER_COMMIT
+        database.autonomousWorkDao().updateRun(recorded.copy(candidateSha = OTHER_COMMIT))
+        repository.retryWithFreshVerification(id)
+
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertEquals(OTHER_COMMIT, run.candidateSha)
+        // A changed commit is a new observation: the repository was read again in full.
+        assertEquals(reads + 4, coding.readFileCalls)
+        val fresh = ledger.observeActivity(50).first()
+            .first { it.message.contains("Read-only inspection pass finished") }
+        assertTrue(fresh.detail.contains("pinned candidate commit changed"))
+        // The evidence now describes the commit that was actually observed.
+        assertEquals(OTHER_COMMIT, run.inspectionCommit)
+        assertEquals(OTHER_COMMIT, run.inspectionBaseCommit)
+    }
+
+    @Test
+    fun anIncompleteInspectionRecordsNoEvidenceAndIsNeverTreatedAsVerified() = runBlocking {
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:inspection-incomplete",
+            ),
+        )
+        coding.failedTests = 1
+        // The default branch head cannot be read, so the pass cannot prove what it observed.
+        coding.baseResolves = false
+
+        repository.approveObjective(id)
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertNull(run.inspectionBaseCommit)
+        assertNull(run.inspectionCommit)
+        assertNull(run.inspectionRecordedAt)
+        val reads = coding.readFileCalls
+
+        repository.retryWithFreshVerification(id)
+
+        // Missing evidence always means a fresh pass, never a reused one.
+        assertEquals(reads + 4, coding.readFileCalls)
+        val after = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, after.status)
+        assertNull(after.inspectionBaseCommit)
+        val activity = ledger.observeActivity(50).first()
+        assertTrue(activity.none { it.message.contains("Reused the recorded read-only inspection") })
+        assertTrue(
+            activity.any { it.message.contains("Read-only inspection pass finished") },
+        )
+    }
+
+    @Test
     fun aQueuedDevelopmentGapStoresItsProvenanceOnTheObjective() = runBlocking {
         val signal = DevelopmentGapPolicy.Signal(
             DevelopmentGapPolicy.SignalKind.BUILD_FAILED,
@@ -401,9 +532,23 @@ class AutonomousMissionRepositoryTest {
         var preflightCalls = 0
         var lastTestFreshRun: Boolean? = null
         var lastBuildFreshRun: Boolean? = null
+        /** The commit the review branch resolves to; changed to script a moved branch. */
+        var commit = CANDIDATE
+        /** False scripts a default branch head that cannot be read for the inspection. */
+        var baseResolves = true
+        /** How many of the scripted test run's tests fail. */
+        var failedTests = 0
+        /** Counters the inspection's remote reads are asserted against. */
+        var inspectRepositoryCalls = 0
+        var resolveCalls = 0
+        var readFileCalls = 0
 
-        override suspend fun inspectRepository(owner: String, repo: String): Result<RepositoryInfo> =
-            Result.success(RepositoryInfo(owner, repo, "https://github.com/$owner/$repo", "main"))
+        override suspend fun inspectRepository(owner: String, repo: String): Result<RepositoryInfo> {
+            inspectRepositoryCalls++
+            return Result.success(
+                RepositoryInfo(owner, repo, "https://github.com/$owner/$repo", "main"),
+            )
+        }
 
         override suspend fun preflightVerification(
             owner: String,
@@ -414,12 +559,19 @@ class AutonomousMissionRepositoryTest {
             return Result.success(DispatchReadiness(ref, CANDIDATE, "Unit tests", "Android build"))
         }
 
-        override suspend fun resolveCommit(owner: String, repo: String, ref: String): Result<String> =
-            if (candidateResolves) {
-                Result.success(CANDIDATE)
+        override suspend fun resolveCommit(owner: String, repo: String, ref: String): Result<String> {
+            resolveCalls++
+            // The default branch head is read separately from the review branch, so a test can
+            // script one resolving while the other is unreadable or moved.
+            if (ref == "main" && !baseResolves) {
+                return Result.failure(GitHubApiException(404, message = "Not Found"))
+            }
+            return if (candidateResolves) {
+                Result.success(commit)
             } else {
                 Result.failure(GitHubApiException(404, message = "Not Found"))
             }
+        }
 
         override suspend fun buildProject(
             owner: String,
@@ -442,11 +594,32 @@ class AutonomousMissionRepositoryTest {
         ): Result<TestResult> {
             testCalls++
             lastTestFreshRun = freshRun
-            return Result.success(TestResult(true, 5, 5, 0, 0, "ok", 100))
+            return if (failedTests > 0) {
+                Result.success(
+                    TestResult(
+                        success = false,
+                        totalTests = 5,
+                        passedTests = 5 - failedTests,
+                        failedTests = failedTests,
+                        skippedTests = 0,
+                        output = "$failedTests test(s) failed",
+                        durationMs = 100,
+                    ),
+                )
+            } else {
+                Result.success(TestResult(true, 5, 5, 0, 0, "ok", 100))
+            }
         }
 
-        override suspend fun readFile(owner: String, repo: String, path: String, branch: String): Result<String> =
-            Result.failure(UnsupportedOperationException())
+        /**
+         * Every inspection path is readable and carries no marker, so a completed pass records
+         * usable evidence without inventing work. The path is deliberately not echoed into the
+         * content: `docs/TODO.md` would itself match the marker pattern.
+         */
+        override suspend fun readFile(owner: String, repo: String, path: String, branch: String): Result<String> {
+            readFileCalls++
+            return Result.success("No marker in the scripted workspace.\n")
+        }
 
         override suspend fun createFile(owner: String, repo: String, path: String, content: String, message: String, branch: String): Result<Boolean> =
             Result.failure(UnsupportedOperationException())
@@ -467,5 +640,6 @@ class AutonomousMissionRepositoryTest {
     private companion object {
         const val TARGET = "acme/app"
         const val CANDIDATE = "abcdef1234567890abcdef1234567890abcdef12"
+        const val OTHER_COMMIT = "2222222222222222222222222222222222222222"
     }
 }

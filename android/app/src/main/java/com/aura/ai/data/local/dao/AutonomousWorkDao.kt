@@ -92,6 +92,25 @@ interface AutonomousWorkDao {
         now: Long,
     ): Int
 
+    /**
+     * Stores the evidence of the read-only inspection that just finished for a blocked run.
+     *
+     * Not lease-scoped on purpose: the attempt that ran the inspection has already finished the
+     * run and released its lease. The statement only fills the three evidence columns, so it
+     * cannot restart the run, change its status or overwrite a recorded test or build result.
+     */
+    @Query(
+        "UPDATE self_development_runs SET inspectionBaseCommit = :baseCommit, " +
+            "inspectionCommit = :candidateCommit, inspectionRecordedAt = :now " +
+            "WHERE objectiveId = :objectiveId",
+    )
+    suspend fun recordInspection(
+        objectiveId: Long,
+        baseCommit: String,
+        candidateCommit: String,
+        now: Long,
+    ): Int
+
     @Query("SELECT * FROM self_development_runs WHERE objectiveId = :objectiveId LIMIT 1")
     suspend fun runFor(objectiveId: Long): SelfDevelopmentRunEntity?
 

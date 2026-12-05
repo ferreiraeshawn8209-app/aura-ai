@@ -57,6 +57,19 @@ interface SelfDevelopmentRunStore {
         now: Long,
     ): Int
 
+    /**
+     * Stores the evidence of a completed inspection on the run. 0 when there is no such run.
+     *
+     * Deliberately not lease-scoped: the run is already finished and unleased when the
+     * inspection runs, and this write touches only the evidence columns.
+     */
+    suspend fun recordInspection(
+        objectiveId: Long,
+        baseCommit: String,
+        candidateCommit: String,
+        now: Long,
+    ): Int
+
     suspend fun appendActivity(activity: AutonomousActivityEntity): Long
     fun observeRecentActivity(limit: Int): Flow<List<AutonomousActivityEntity>>
 
@@ -109,6 +122,12 @@ class RoomSelfDevelopmentRunStore @Inject constructor(
         failureKind: String?,
         now: Long,
     ): Int = dao.finishRunIfOwned(id, owner, status, reason, gapKind, failureKind, now)
+    override suspend fun recordInspection(
+        objectiveId: Long,
+        baseCommit: String,
+        candidateCommit: String,
+        now: Long,
+    ): Int = dao.recordInspection(objectiveId, baseCommit, candidateCommit, now)
     override suspend fun appendActivity(activity: AutonomousActivityEntity): Long = dao.insertActivity(activity)
     override fun observeRecentActivity(limit: Int): Flow<List<AutonomousActivityEntity>> =
         dao.observeRecentActivity(limit)

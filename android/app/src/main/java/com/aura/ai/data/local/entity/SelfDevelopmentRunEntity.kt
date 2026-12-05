@@ -62,6 +62,21 @@ data class SelfDevelopmentRunEntity(
     val startedAt: Long,
     val updatedAt: Long,
     val finishedAt: Long? = null,
+    /**
+     * The default branch head the read-only inspection read its files at, or null when no
+     * completed inspection was recorded. An inspection sees the whole workspace, not just the
+     * pinned review commit, so this is what makes its evidence about a state instead of about
+     * "the same objective".
+     */
+    val inspectionBaseCommit: String? = null,
+    /**
+     * The candidate commit the recorded inspection was completed for, or null. A retry compares
+     * it with the run's pinned commit: the same commit alone is never enough, the pass must also
+     * have completed and its evidence must still be young enough to describe the same refs.
+     */
+    val inspectionCommit: String? = null,
+    /** When that inspection finished; the age bound on reusing it. Null means none was recorded. */
+    val inspectionRecordedAt: Long? = null,
 )
 
 enum class SelfDevelopmentRunStatus { RUNNING, VERIFIED, BLOCKED }

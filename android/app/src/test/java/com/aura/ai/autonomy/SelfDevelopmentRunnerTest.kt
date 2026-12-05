@@ -844,6 +844,22 @@ class SelfDevelopmentRunnerTest {
             1
         }
 
+        override suspend fun recordInspection(
+            objectiveId: Long,
+            baseCommit: String,
+            candidateCommit: String,
+            now: Long,
+        ): Int = lock.withLock {
+            val index = runs.indexOfFirst { it.objectiveId == objectiveId }
+            if (index < 0) return@withLock 0
+            runs[index] = runs[index].copy(
+                inspectionBaseCommit = baseCommit,
+                inspectionCommit = candidateCommit,
+                inspectionRecordedAt = now,
+            )
+            1
+        }
+
         override suspend fun appendActivity(activity: AutonomousActivityEntity): Long = lock.withLock {
             val saved = activity.copy(id = nextId++)
             log += saved

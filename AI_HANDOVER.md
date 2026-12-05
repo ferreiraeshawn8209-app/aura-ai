@@ -60,6 +60,16 @@ own value), asserts such a row reads back `PLANNED`, and then asserts that throu
 repository a queued gap stores `GAP` while an owner-authored objective stores `PLANNED`. Rerun after
 that test → **143 tests, 0 failures, 0 errors, 0 skipped**; every earlier assertion was left intact.
 
+**Full suite (run 2026-12-05 06:52).**
+
+- `:app:testDebugUnitTest` with no filter → **BUILD SUCCESSFUL in 2m 15s**, all 223 result files
+  freshly written by that run, **1152 tests, 0 failures, 0 errors, 2 skipped**. No other test in the
+  module depended on the schema version, the objective DDL or the guard's signature, so the bump broke
+  nothing outside `autonomy`/`di`.
+- The 2 skips are pre-existing opt-in live-server checks, not failures of this change:
+  `LmStudioLiveServerTest` (needs `AURA_LMSTUDIO_LIVE`) and `OllamaLiveServerTest` (needs
+  `AURA_OLLAMA_LIVE`).
+
 **Not verified.**
 
 - **No device upgraded a real database.** No emulator or phone ran 10 → 11; `adb devices -l` lists no

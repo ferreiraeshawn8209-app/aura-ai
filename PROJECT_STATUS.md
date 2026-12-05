@@ -17,6 +17,10 @@ SQLite for a `NOT NULL` add, and identical to the entity's own default) is pinne
 Room built at the current version with no migration chain (`'PLANNED'`), reads back a row written
 without an origin (`PLANNED`), and asserts the production repository stores `GAP` for a queued gap and
 `PLANNED` for an owner-authored objective → **143 tests, 0 failures**.
+Full module suite `:app:testDebugUnitTest` (no filter, 06:52): 223 suites, **1152 tests, 0 failures,
+0 errors, 2 skipped** — the skips are the pre-existing opt-in live-server tests
+(`AURA_LMSTUDIO_LIVE`, `AURA_OLLAMA_LIVE`). Nothing outside `autonomy`/`di` depended on the schema
+version or the guard's signature.
 
 ## 2026-12-05 — The implementation proposal is shown next to its blocked objective
 

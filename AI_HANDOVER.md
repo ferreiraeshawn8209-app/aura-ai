@@ -1,3 +1,61 @@
+## Exact debug APK for owner acceptance, and the live self-development test plan — 2026-12-05
+
+Built from source at commit `0e83c8a` (these docs edits come after the build and do not change the
+APK), so the digest below is the build the owner is asked to accept. **Nothing was installed and no
+CI job was dispatched.**
+
+### APK to approve (exact)
+
+- Path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Size: **106,546,241 bytes**, built **2026-12-05 04:49:25**
+- SHA-256: **`44d9e09fb262f654b169db3e156cae1bc14d783c6b1b5cca35d9105002c366a5`**
+- `apksigner verify --print-certs` → `Verified using v2 scheme`; signer CN `Android Debug`, cert
+  SHA-256 `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b`. Same signer as the
+  installed build, so `adb install -r` updates in place instead of wiping app data.
+- Build log: `backups/issue22-assemble-debug.log` → **BUILD SUCCESSFUL in 4m 48s**, EXIT=0.
+- `adb devices -l` currently lists **no device**. The Honor must reconnect (USB, or Wireless
+  debugging re-enabled on the same Wi-Fi) before step 1 below.
+
+### Device acceptance checklist (owner approval needed)
+
+1. Approve the exact SHA-256 above, by number, before the file is installed.
+2. Reconnect the Honor; confirm it appears in `adb devices -l` as `CRT-NX1`.
+3. Re-hash the file with `sha256sum` and compare it with the approved digest.
+4. Back up the app's private data and record the installed package/signer (`com.aura.ai.debug`).
+5. `adb install -r` (update in place, no uninstall, no data clear), then confirm `firstInstallTime`
+   is unchanged and `lastUpdateTime` moved.
+6. Launch, open the autonomy screen, and confirm the activity log shows the new proposal text
+   (`Implementation proposal for …`, `has not made this change`, and no `Queued …` line for a
+   gap-derived objective).
+7. Approve one existing gap-derived objective and confirm it ends **blocked** with the proposal
+   recorded and **no** new objective appended.
+8. Capture the screen with `uiautomator dump` (force UTF-8 stdout) and keep the XML as the evidence.
+9. Report the exact transcript; anything not observed stays "not verified".
+
+### Live self-development demonstration (10 steps, not executed)
+
+Minimum scopes, on a **dedicated test repo** only: **Actions: read + write** (dispatch a workflow and
+read its run) and **Contents: read** (repository metadata, branch and file reads). No `contents: write`
+is needed: Aura's engine only reads a candidate branch in this build; `publishCodeChangesAsPullRequest`
+is a separate, owner-driven call and is not used by the engine.
+
+1. Save the test repo (`owner/repo`) as the self-development workspace in Aura.
+2. Read repo metadata: confirm the default branch is `main` and that the token can see it.
+3. Create a candidate branch `aura/self-dev-<id>-<slug>` with one deliberately failing test.
+4. Approve the self-development objective; confirm the run claims a lease and pins the commit.
+5. Confirm the test stage records a real result with the failure count, not a pass.
+6. Confirm the run is **blocked**, the lesson is retained, and an implementation proposal is logged
+   with steps and checks.
+7. Fix the test on a new commit of the same branch, then approve a fresh CI run (`retryWithFreshVerification`).
+8. Confirm the run records test + build results and becomes **VERIFIED** with the pinned commit.
+9. Confirm the evaluation compares it with the previous verified run on the same capability and that the
+   verdict is "first verified run / baseline" or a measured change.
+10. Confirm every GitHub run used is the one for the pinned commit (no reuse of a default-branch run),
+    and that nothing was merged or deployed.
+
+**Blocked today:** no scoped token was provided and the owner has not approved live dispatch, so none
+of these steps were run. This plan is the whole preparation; it is not evidence that a run happened.
+
 ## An observed gap now becomes an actionable proposal, and a gap-derived objective stops re-queueing itself — 2026-12-05
 
 A blocked self-development run produced a gap whose only lasting output was a title: the observation

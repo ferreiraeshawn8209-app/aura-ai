@@ -1,3 +1,12 @@
+## 2026-12-05 — Exact debug APK built for owner acceptance; live test plan prepared (not run)
+
+`android/app/build/outputs/apk/debug/app-debug.apk` from source at `0e83c8a`: 106,546,241 bytes, built
+2026-12-05 04:49:25, SHA-256 `44d9e09fb262f654b169db3e156cae1bc14d783c6b1b5cca35d9105002c366a5`, signed
+by the existing `CN=Android Debug` key so `adb install -r` keeps app data. `assembleDebug` → BUILD
+SUCCESSFUL in 4m 48s. **Not installed:** the owner has not approved this digest and `adb devices -l`
+lists no device. The 10-step live self-development demo (Actions read+write, Contents read on a test
+repo) is written down in `AI_HANDOVER.md` and was not executed.
+
 ## 2026-12-05 — An observed gap becomes an actionable proposal; a gap-derived objective no longer re-queues itself
 
 `DevelopmentProposalPolicy` turns a blocked run's observed gap into a bounded plan (capability key,

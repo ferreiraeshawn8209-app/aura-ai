@@ -1,3 +1,62 @@
+## A run that stopped before pinning reuses only its four file reads — 2026-12-05
+
+Reuse never applied to a run that blocked before pinning — where most retries happen. The cause
+was double: `InspectionEvidencePolicy.decide` required a pinned commit, and
+`DevelopmentGapInspection` recorded no evidence unless the candidate commit resolved, so a
+pin-blocked pass left nothing to reuse. Every retry therefore re-read the workspace, although
+nothing about a candidate branch being created moves the default branch head.
+
+**Change.**
+
+- `DevelopmentGapInspection` records its evidence whenever the four file reads completed (the
+  repository and default branch head resolved, every inspection path read) and reports the
+  candidate commit as nullable. `inspect(..., reuseReads = evidence)` skips the repository
+  metadata, the base head and the four file reads, but resolves the candidate branch live, and
+  reports a still-missing branch again as `UNVERIFIED_CANDIDATE`; `reused = true` keeps the retry
+  from rewriting the evidence.
+- `InspectionEvidencePolicy.Decision.CheckBaseReadsOnly` is the new decision for a run with no
+  pinned commit: the four reads only, after `matchesBase` confirms the live base head. `CheckBase`
+  (full reuse) still requires the run to be pinned to the recorded commit, so a pinned run whose
+  evidence came from a pre-pin pass inspects again.
+- `AutonomousMissionRepository` records read-only evidence for an unpinned run
+  (`candidateCommit != null || pinned.isEmpty()`), reuses the reads only when `baseHead` matches,
+  and never rewrites `inspectionRecordedAt` on a reuse, so repeated retries cannot extend the
+  24-hour window or mask a moved base head.
+- `recordInspection` takes `candidateCommit: String?` through `AutonomousWorkDao`,
+  `SelfDevelopmentRunStore`, `SelfDevelopmentLedger` and the test `MemoryRunStore`. **No schema
+  change**: `inspectionCommit` was already nullable, and null now means "the reads completed,
+  the candidate branch did not exist".
+
+**Measured (automated, CPU, offline).**
+
+- `InspectionEvidencePolicyTest`: a pin-blocked run with recorded reads → `CheckBaseReadsOnly`,
+  base match true and a different base false; read evidence missing or stale → inspect.
+- `AutonomousMissionRepositoryTest` (real Room, real ledger, real repository):
+  `aRetryOfARunThatStoppedBeforePinningSkipsTheFileReadsAndObservesTheBranchAgain` — approve with
+  a missing candidate branch → BLOCKED, `candidateSha` null, evidence base recorded, candidate
+  null, four reads; the retry keeps four reads, resolves the branch again (its own pin attempt
+  plus the live inspection re-resolution), logs "reused its recorded read of 4 file(s)" and
+  "could not be resolved", queues no second gap objective ("Observed gaps matched existing
+  tasks"), and leaves `inspectionRecordedAt` and the run **BLOCKED**.
+  `aRetryOfARunThatStoppedBeforePinningStillReadsWhenTheBaseHeadMoved` — moved base head → four
+  new reads, the reason names the new head, and the evidence is rewritten to the head read.
+- Full filter `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --tests "com.aura.ai.di.*"`
+  → **BUILD SUCCESSFUL in 45s, EXIT=0**, fresh JUnit XML at 01:16 → **157 tests, 0 failures,
+  0 errors, 0 skipped** (was 153). Two failures in the new tests were fixed at their cause, not
+  asserted away: the repository test's scripted `resolveCommit` gated the default branch on
+  `candidateResolves`, so a missing branch also made the base head unreadable (the script now
+  resolves the two independently, as its comment already claimed), and a pin-blocked retry
+  resolves the branch twice (pin attempt + inspection), not once.
+
+**Not verified / limitations.**
+
+- **No device or emulator** ran this and nothing was installed; Robolectric's SQLite only.
+- Only the four file reads are reused: repository metadata, the base head and the candidate
+  resolution are always read again on such a retry, so the saving is four reads of the ~7.
+- The 24-hour bound and the exact base-head match are still the only staleness guards, so a
+  force-push away and back within the window remains indistinguishable from an unchanged head.
+- The decision is per objective: two objectives observing the same repository each read once.
+
 ## A retry reuses a completed inspection only when its evidence still describes the workspace — 2026-12-05
 
 Next mission step, the cheaper offline capability. Every retry of a blocked run re-ran the whole

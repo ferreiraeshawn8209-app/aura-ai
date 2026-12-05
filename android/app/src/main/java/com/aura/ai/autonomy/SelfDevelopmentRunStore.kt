@@ -61,12 +61,13 @@ interface SelfDevelopmentRunStore {
      * Stores the evidence of a completed inspection on the run. 0 when there is no such run.
      *
      * Deliberately not lease-scoped: the run is already finished and unleased when the
-     * inspection runs, and this write touches only the evidence columns.
+     * inspection runs, and this write touches only the evidence columns. A null
+     * [candidateCommit] records the four file reads of a run that stopped before pinning.
      */
     suspend fun recordInspection(
         objectiveId: Long,
         baseCommit: String,
-        candidateCommit: String,
+        candidateCommit: String?,
         now: Long,
     ): Int
 
@@ -125,7 +126,7 @@ class RoomSelfDevelopmentRunStore @Inject constructor(
     override suspend fun recordInspection(
         objectiveId: Long,
         baseCommit: String,
-        candidateCommit: String,
+        candidateCommit: String?,
         now: Long,
     ): Int = dao.recordInspection(objectiveId, baseCommit, candidateCommit, now)
     override suspend fun appendActivity(activity: AutonomousActivityEntity): Long = dao.insertActivity(activity)

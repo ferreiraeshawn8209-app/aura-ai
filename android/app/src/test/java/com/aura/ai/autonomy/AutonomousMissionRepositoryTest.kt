@@ -336,6 +336,96 @@ class AutonomousMissionRepositoryTest {
     }
 
     @Test
+    fun aRetryOfARunThatStoppedBeforePinningSkipsTheFileReadsAndObservesTheBranchAgain() = runBlocking {
+        // The candidate branch does not exist yet, so the run stops at the pin and never pins a
+        // commit. Its inspection still completed: all four files were read at the base head.
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:pin-blocked-reads",
+            ),
+        )
+        coding.candidateResolves = false
+
+        repository.approveObjective(id)
+
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        val first = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, first.status)
+        assertNull(first.candidateSha)
+        // The reads completed, so the pass recorded them even though no candidate branch existed:
+        // creating that branch is what a retry has to observe again.
+        assertEquals(CANDIDATE, first.inspectionBaseCommit)
+        assertNull(first.inspectionCommit)
+        assertNotNull(first.inspectionRecordedAt)
+        val reads = coding.readFileCalls
+        assertEquals(4, reads)
+        val branchResolves = coding.candidateResolveCalls
+        val objectives = database.autonomousMissionDao().allObjectives().size
+
+        // The owner asks for a fresh CI run, which observes the same missing branch again.
+        repository.retryWithFreshVerification(id)
+
+        assertEquals(ObjectiveStatus.BLOCKED.name, database.autonomousMissionDao().objective(id)!!.status)
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertNull(run.candidateSha)
+        // Nothing about a branch being created moves the default branch head, so the four reads
+        // still describe the files and are not repeated.
+        assertEquals(reads, coding.readFileCalls)
+        // The candidate branch is resolved again, because creating it is what changed: once by
+        // this retry's own pin attempt and once live by the reused inspection.
+        assertEquals(branchResolves + 2, coding.candidateResolveCalls)
+        val activity = ledger.observeActivity(50).first()
+        val reused = activity.first { it.message.contains("Reused the recorded read-only inspection") }
+        assertTrue(reused.detail.contains("reused its recorded read of 4 file(s)"))
+        // The missing branch is observed again instead of being assumed from the earlier pass.
+        assertTrue(reused.detail.contains("could not be resolved"))
+        assertTrue(activity.any { it.message.contains("Observed gaps matched existing tasks") })
+        assertEquals(objectives, database.autonomousMissionDao().allObjectives().size)
+        // Reusing reads is not a fresh observation, so its age is not refreshed and the run stays
+        // blocked rather than becoming verified.
+        assertEquals(first.inspectionRecordedAt, run.inspectionRecordedAt)
+    }
+
+    @Test
+    fun aRetryOfARunThatStoppedBeforePinningStillReadsWhenTheBaseHeadMoved() = runBlocking {
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:pin-blocked-reads-moved",
+            ),
+        )
+        coding.candidateResolves = false
+
+        repository.approveObjective(id)
+        val reads = coding.readFileCalls
+        assertEquals(4, reads)
+
+        // The default branch advanced, so the files the recorded reads saw are not the current
+        // ones and the four reads must not be reused.
+        coding.commit = OTHER_COMMIT
+        repository.retryWithFreshVerification(id)
+
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertEquals(reads + 4, coding.readFileCalls)
+        val fresh = ledger.observeActivity(50).first()
+            .first { it.message.contains("Read-only inspection pass finished") }
+        assertTrue(fresh.detail.contains("the base branch head is now"))
+        // The evidence now describes the head that was actually read.
+        assertEquals(OTHER_COMMIT, run.inspectionBaseCommit)
+    }
+
+    @Test
     fun aChangedPinnedCommitRunsTheInspectionAgain() = runBlocking {
         val id = database.autonomousMissionDao().insertObjective(
             AutonomousObjectiveEntity(
@@ -541,6 +631,8 @@ class AutonomousMissionRepositoryTest {
         /** Counters the inspection's remote reads are asserted against. */
         var inspectRepositoryCalls = 0
         var resolveCalls = 0
+        /** How many times the review branch itself was resolved, never the default branch. */
+        var candidateResolveCalls = 0
         var readFileCalls = 0
 
         override suspend fun inspectRepository(owner: String, repo: String): Result<RepositoryInfo> {
@@ -561,10 +653,16 @@ class AutonomousMissionRepositoryTest {
 
         override suspend fun resolveCommit(owner: String, repo: String, ref: String): Result<String> {
             resolveCalls++
+            if (ref != "main") candidateResolveCalls++
             // The default branch head is read separately from the review branch, so a test can
-            // script one resolving while the other is unreadable or moved.
-            if (ref == "main" && !baseResolves) {
-                return Result.failure(GitHubApiException(404, message = "Not Found"))
+            // script one resolving while the other is unreadable or moved. A missing review
+            // branch does not make the default branch unreadable.
+            if (ref == "main") {
+                return if (baseResolves) {
+                    Result.success(commit)
+                } else {
+                    Result.failure(GitHubApiException(404, message = "Not Found"))
+                }
             }
             return if (candidateResolves) {
                 Result.success(commit)

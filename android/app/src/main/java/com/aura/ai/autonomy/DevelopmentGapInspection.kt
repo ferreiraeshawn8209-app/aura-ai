@@ -18,10 +18,13 @@ import javax.inject.Singleton
  * deployed by this pass; build/test observations come from the stage pipeline instead.
  *
  * The pass records the exact refs it observed: the default branch head whose files it read and
- * the candidate commit it resolved. That is what lets a retry reuse this evidence only when the
- * workspace really is the same one — an unchanged objective or an unchanged pinned commit alone
- * proves nothing about the files, which live on the default branch. Resolving the base head
- * costs one extra read here and saves the branch resolution plus four file reads on a reuse.
+ * the candidate commit it resolved, if that branch existed. That is what lets a retry reuse this
+ * evidence only when the workspace really is the same one — an unchanged objective or an
+ * unchanged pinned commit alone proves nothing about the files, which live on the default branch.
+ * Resolving the base head costs one extra read here and saves the branch resolution plus four
+ * file reads on a reuse. A run that stopped before pinning reuses the four file reads only and
+ * re-resolves the candidate branch live, because creating that branch is what changed between
+ * attempts and it never moves the default branch head.
  */
 @Singleton
 class DevelopmentGapInspection @Inject constructor(
@@ -36,9 +39,10 @@ class DevelopmentGapInspection @Inject constructor(
         /** Candidate branch commit, or null when no branch was named or it did not resolve. */
         val candidateCommit: String? = null,
         /**
-         * True only when this pass is reusable evidence: the repository and its base head
-         * resolved, a candidate branch resolved to a commit, and every inspection path was read.
-         * A failed, partial or interrupted pass is never reusable, so a retry inspects again.
+         * True only when the four file reads of this pass completed: the repository and its
+         * default branch head resolved and every inspection path was read. A failed, partial or
+         * interrupted pass is never reusable, so a retry reads again. The candidate resolution is
+         * not part of the reads, so a run that stopped before pinning still records what it read.
          */
         val complete: Boolean = false,
         /** True when recorded evidence was reused instead of reading the repository again. */
@@ -76,7 +80,8 @@ class DevelopmentGapInspection @Inject constructor(
         signals = emptyList(),
         summary = "Reused the recorded read-only inspection of " +
             "base ${evidence.baseCommit.take(12)} and candidate " +
-            "${evidence.candidateCommit.take(12)}, recorded at ${evidence.recordedAt}: $reason.",
+            "${evidence.candidateCommit?.take(12) ?: "no resolvable branch"}, recorded at " +
+            "${evidence.recordedAt}: $reason.",
         baseCommit = evidence.baseCommit,
         candidateCommit = evidence.candidateCommit,
         complete = true,
@@ -84,11 +89,20 @@ class DevelopmentGapInspection @Inject constructor(
         reason = reason,
     )
 
-    /** [reason] is why this pass ran; it is recorded with the evidence rather than implied. */
+    /**
+     * [reason] is why this pass ran; it is recorded with the evidence rather than implied.
+     *
+     * [reuseReads] is the recorded evidence of an earlier completed pass whose four file reads
+     * still describe the default branch — the run stopped before pinning, and only the branch is
+     * missing. Those reads are then skipped, while the repository metadata, the candidate branch
+     * and, when reused, the base head are read again: creating the branch is exactly what differs
+     * between two attempts and it never moves the default branch head.
+     */
     suspend fun inspect(
         rawTarget: String,
         candidateBranch: String? = null,
         reason: String = "",
+        reuseReads: InspectionEvidencePolicy.Evidence? = null,
     ): Report {
         val target = SelfDevelopmentTarget.parse(rawTarget).getOrElse {
             return Report(
@@ -97,24 +111,54 @@ class DevelopmentGapInspection @Inject constructor(
                 reason = reason,
             )
         }
-        val repository = coding.inspectRepository(target.owner, target.repo).getOrElse { failure ->
-            return Report(
-                emptyList(),
-                "Aura could not read ${target.owner}/${target.repo}: " +
-                    "${failure.message ?: "unknown error"}. No gap was inferred.",
-                reason = reason,
-            )
-        }
-        val branch = repository.defaultBranch
-        // The files are read on the default branch, so its head is what the evidence is about.
-        val baseCommit = coding.resolveCommit(target.owner, target.repo, branch)
-            .getOrNull()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        val signals = mutableListOf<DevelopmentGapPolicy.Signal>()
         val notes = mutableListOf<String>()
-        if (baseCommit == null) {
-            notes += "the default branch head could not be resolved, so this pass is not reusable"
+        val read = mutableListOf<String>()
+        val unreadable = mutableListOf<String>()
+        val signals = mutableListOf<DevelopmentGapPolicy.Signal>()
+        var markers = 0
+        val baseCommit: String?
+        if (reuseReads != null) {
+            // The four files live on the default branch, whose recorded head was just confirmed
+            // to still be the live one, so their content is unchanged.
+            baseCommit = reuseReads.baseCommit
+            read += INSPECTION_PATHS
+            notes += "the four file reads were reused from the inspection recorded at " +
+                "${reuseReads.recordedAt}, which read base ${reuseReads.baseCommit.take(12)}"
+        } else {
+            val repository = coding.inspectRepository(target.owner, target.repo).getOrElse { failure ->
+                return Report(
+                    emptyList(),
+                    "Aura could not read ${target.owner}/${target.repo}: " +
+                        "${failure.message ?: "unknown error"}. No gap was inferred.",
+                    reason = reason,
+                )
+            }
+            val branch = repository.defaultBranch
+            // The files are read on the default branch, so its head is what the evidence is about.
+            baseCommit = coding.resolveCommit(target.owner, target.repo, branch)
+                .getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (baseCommit == null) {
+                notes += "the default branch head could not be resolved, so this pass is not reusable"
+            }
+            for (path in INSPECTION_PATHS) {
+                val content = coding.readFile(target.owner, target.repo, path, branch).getOrNull()
+                if (content == null) {
+                    unreadable += path
+                    continue
+                }
+                read += path
+                for (marker in MARKER.findAll(content).take(MAX_MARKERS_PER_FILE).map { it.value.trim().take(160) }) {
+                    if (marker.isBlank()) continue
+                    markers++
+                    signals += DevelopmentGapPolicy.Signal(
+                        DevelopmentGapPolicy.SignalKind.OPEN_MARKER,
+                        marker,
+                        path,
+                    )
+                }
+            }
         }
 
         var candidateCommit: String? = null
@@ -126,7 +170,9 @@ class DevelopmentGapInspection @Inject constructor(
                     notes += "candidate branch '$branchName' resolves to ${it.take(12)}"
                 },
                 onFailure = { failure ->
-                    notes += "candidate branch '$branchName' could not be resolved"
+                    notes += "candidate branch '$branchName' could not be resolved" +
+                        if (reuseReads != null) " on this retry either" else ""
+                    // Reported again on every pass: creating the branch is what a retry must see.
                     signals += DevelopmentGapPolicy.Signal(
                         DevelopmentGapPolicy.SignalKind.UNVERIFIED_CANDIDATE,
                         "Candidate branch '$branchName' could not be resolved on " +
@@ -137,33 +183,17 @@ class DevelopmentGapInspection @Inject constructor(
             )
         }
 
-        val read = mutableListOf<String>()
-        val unreadable = mutableListOf<String>()
-        var markers = 0
-        for (path in INSPECTION_PATHS) {
-            val content = coding.readFile(target.owner, target.repo, path, branch).getOrNull()
-            if (content == null) {
-                unreadable += path
-                continue
-            }
-            read += path
-            for (marker in MARKER.findAll(content).take(MAX_MARKERS_PER_FILE).map { it.value.trim().take(160) }) {
-                if (marker.isBlank()) continue
-                markers++
-                signals += DevelopmentGapPolicy.Signal(
-                    DevelopmentGapPolicy.SignalKind.OPEN_MARKER,
-                    marker,
-                    path,
-                )
-            }
-        }
-
         val summary = buildString {
-            append("Read-only inspection of ${target.owner}/${target.repo} on '$branch': ")
-            append("read ${read.size}/${INSPECTION_PATHS.size} file(s)")
-            if (read.isNotEmpty()) append(" (${read.joinToString()})")
-            if (unreadable.isNotEmpty()) append("; not readable: ${unreadable.joinToString()}")
-            append("; $markers open marker(s)")
+            append("Read-only inspection of ${target.owner}/${target.repo}: ")
+            if (reuseReads == null) {
+                append("read ${read.size}/${INSPECTION_PATHS.size} file(s)")
+                if (read.isNotEmpty()) append(" (${read.joinToString()})")
+                if (unreadable.isNotEmpty()) append("; not readable: ${unreadable.joinToString()}")
+                append("; $markers open marker(s)")
+            } else {
+                append("reused its recorded read of ${INSPECTION_PATHS.size} file(s) and ")
+                append("re-resolved the candidate branch live")
+            }
             if (notes.isNotEmpty()) append("; ${notes.joinToString()}")
             append('.')
             if (reason.isNotEmpty()) append(" Why: $reason.")
@@ -173,9 +203,12 @@ class DevelopmentGapInspection @Inject constructor(
             summary = summary,
             baseCommit = baseCommit,
             candidateCommit = candidateCommit,
-            // Every read must have succeeded: a file that could not be read might contain a
-            // marker now, so evidence that skipped it can never stand in for a fresh read.
-            complete = baseCommit != null && candidateCommit != null && unreadable.isEmpty(),
+            // Every file read must have succeeded: a file that could not be read might contain a
+            // marker now, so evidence that skipped it can never stand in for a fresh read. The
+            // candidate resolution is not part of the reads, so an unpinned run still records
+            // what it read (and its retry resolves the branch live).
+            complete = baseCommit != null && unreadable.isEmpty(),
+            reused = reuseReads != null,
             reason = reason,
         )
     }

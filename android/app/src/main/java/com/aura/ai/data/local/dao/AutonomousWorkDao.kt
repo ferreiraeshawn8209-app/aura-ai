@@ -98,6 +98,8 @@ interface AutonomousWorkDao {
      * Not lease-scoped on purpose: the attempt that ran the inspection has already finished the
      * run and released its lease. The statement only fills the three evidence columns, so it
      * cannot restart the run, change its status or overwrite a recorded test or build result.
+     * A null [candidateCommit] records the four file reads of a run that stopped before
+     * pinning: the candidate branch did not exist, and a retry resolves it live.
      */
     @Query(
         "UPDATE self_development_runs SET inspectionBaseCommit = :baseCommit, " +
@@ -107,7 +109,7 @@ interface AutonomousWorkDao {
     suspend fun recordInspection(
         objectiveId: Long,
         baseCommit: String,
-        candidateCommit: String,
+        candidateCommit: String?,
         now: Long,
     ): Int
 

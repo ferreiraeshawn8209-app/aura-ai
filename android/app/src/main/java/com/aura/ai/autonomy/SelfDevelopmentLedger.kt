@@ -246,11 +246,14 @@ class SelfDevelopmentLedger @Inject constructor(
      *
      * It records evidence only. The run's status is untouched, so a stored inspection can never
      * make a blocked run look verified; a retry still has to produce its own real results.
+     *
+     * A null [candidateCommit] is still evidence: the four files were read at the base head by a
+     * run that stopped before pinning, and its retry resolves the branch live.
      */
     suspend fun recordInspection(
         objectiveId: Long,
         baseCommit: String,
-        candidateCommit: String,
+        candidateCommit: String?,
         now: Long = System.currentTimeMillis(),
     ) {
         store.recordInspection(objectiveId, baseCommit, candidateCommit, now)

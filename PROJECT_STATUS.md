@@ -1,3 +1,21 @@
+## 2026-12-05 — A run that stopped before pinning reuses only its four file reads
+
+`DevelopmentGapInspection` records inspection evidence whenever its four file reads completed
+(default branch head resolved, every path read) and reports the candidate commit as nullable, so a
+run that stopped at the pin now records what it read. `InspectionEvidencePolicy` decides
+`CheckBaseReadsOnly` for a run with no pinned commit: the four reads are reused only when
+`matchesBase` confirms the live default branch head, and the candidate branch is resolved live
+because creating it is exactly what changed; `CheckBase` still requires the run to be pinned to the
+recorded commit. `AutonomousMissionRepository` records read-only evidence for an unpinned run and
+never rewrites `inspectionRecordedAt` on a reuse, so retries cannot extend the 24-hour window; a
+moved base head still re-inspects. `recordInspection` takes `candidateCommit: String?` (no schema
+change). Measured: policy tests plus two real-Room repository tests — the retry skipped its four
+reads (`readFileCalls` unchanged), resolved the branch again, re-reported the missing branch,
+queued no duplicate objective and left the run BLOCKED; a moved base head re-read all four files.
+Full `com.aura.ai.autonomy.*` + `com.aura.ai.di.*` filter → **BUILD SUCCESSFUL, EXIT=0, 157
+tests, 0 failures, 0 errors, 0 skipped**. **Not verified:** no device or emulator, nothing
+installed.
+
 ## 2026-12-05 — A retry reuses a completed inspection only when its evidence matches
 
 `self_development_runs` stores the evidence of the last completed read-only inspection

@@ -473,7 +473,13 @@ class AutonomousMissionRepository @Inject constructor(
         signals += inspection.signals
         val baseCommit = inspection.baseCommit
         val candidateCommit = inspection.candidateCommit
-        if (!inspection.reused && inspection.complete && baseCommit != null && candidateCommit != null) {
+        val pinned = ledger.run(objective.id)?.candidateSha?.trim().orEmpty()
+        if (!inspection.reused && inspection.complete && baseCommit != null &&
+            // A pinned run records both refs: its candidate resolution is part of what the pass
+            // observed. A run that stopped before pinning records its four file reads alone,
+            // because that is all its retry may reuse and its branch is resolved live.
+            (candidateCommit != null || pinned.isEmpty())
+        ) {
             // The evidence is stored before the proposals so the next retry can use it. It
             // describes only what this pass read; it never completes or verifies the run.
             ledger.recordInspection(objective.id, baseCommit, candidateCommit)
@@ -534,11 +540,15 @@ class AutonomousMissionRepository @Inject constructor(
      * The read-only inspection for a blocked run: either a fresh pass, or the evidence an earlier
      * pass recorded when that evidence still describes the same workspace.
      *
-     * Reuse never rests on "the same objective" or "the same commit": the run must be pinned,
-     * the recorded pass must have completed every read, the default branch head it read must still
-     * be the current one, and the evidence must be young enough. Anything else — no record, a
-     * changed commit, a moved base branch, missing or stale evidence — runs the inspection again
-     * for the stated reason, which is kept in the audit log.
+     * Reuse never rests on "the same objective" or "the same commit": the recorded pass must
+     * have completed every read, the default branch head it read must still be the current one,
+     * and the evidence must be young enough. A pinned run then reuses its candidate resolution
+     * too, but only while it is still pinned to the recorded commit. A run that stopped before
+     * pinning reuses only its four file reads and resolves the candidate branch live, because
+     * creating that branch changes nothing on the default branch but is exactly what differs
+     * between two attempts. Anything else — no record, a changed pinned commit, a moved base
+     * branch, missing or stale evidence — runs the inspection again for the stated reason, which
+     * is kept in the audit log.
      */
     private suspend fun inspectForRetry(
         objective: AutonomousObjectiveEntity,
@@ -559,6 +569,28 @@ class AutonomousMissionRepository @Inject constructor(
                         decision.reason + "; the base branch head is now " +
                             "${base?.take(12) ?: "unreadable"} instead of " +
                             decision.evidence.baseCommit.take(12),
+                    )
+                }
+            }
+            is InspectionEvidencePolicy.Decision.CheckBaseReadsOnly -> {
+                val base = gapInspection.baseHead(target)
+                if (InspectionEvidencePolicy.matchesBase(decision.evidence, base)) {
+                    // The four reads are unchanged, but the candidate branch is resolved live:
+                    // creating it is what a retry must observe, and it never moves the base head.
+                    gapInspection.inspect(
+                        target,
+                        plan.branch,
+                        decision.reason,
+                        reuseReads = decision.evidence,
+                    )
+                } else {
+                    gapInspection.inspect(
+                        target,
+                        plan.branch,
+                        decision.reason + "; the base branch head is now " +
+                            "${base?.take(12) ?: "unreadable"} instead of " +
+                            decision.evidence.baseCommit.take(12) + ", so the recorded reads " +
+                            "no longer describe the files",
                     )
                 }
             }

@@ -847,7 +847,7 @@ class SelfDevelopmentRunnerTest {
         override suspend fun recordInspection(
             objectiveId: Long,
             baseCommit: String,
-            candidateCommit: String,
+            candidateCommit: String?,
             now: Long,
         ): Int = lock.withLock {
             val index = runs.indexOfFirst { it.objectiveId == objectiveId }

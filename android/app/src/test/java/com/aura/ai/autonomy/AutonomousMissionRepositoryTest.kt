@@ -12,7 +12,9 @@ import com.aura.ai.coding.domain.repository.ICodingRepository
 import com.aura.ai.core.security.SecureStorage
 import com.aura.ai.data.local.T1000Database
 import com.aura.ai.data.local.entity.AutonomousObjectiveEntity
+import com.aura.ai.data.local.entity.ObjectiveCategory
 import com.aura.ai.data.local.entity.ObjectiveOrigin
+import com.aura.ai.data.local.entity.ObjectivePriority
 import com.aura.ai.data.local.entity.ObjectiveStatus
 import com.aura.ai.data.local.entity.SelfDevelopmentRunStatus
 import com.aura.ai.data.settings.SettingsRepository
@@ -261,12 +263,83 @@ class AutonomousMissionRepositoryTest {
     }
 
     @Test
+    fun aBrandNewDatabaseStoresTheRightOriginForGapAndOwnerObjectives() = runBlocking {
+        // This database was created by Room at the current version with no migration chain, so it
+        // is the schema a fresh install gets: 3 → 4 plus 10 → 11 is never run here. A row written
+        // the way code did before the origin column existed must therefore keep the same default
+        // the entity declares.
+        assertEquals("'PLANNED'", columnDefault("origin"))
+
+        val withoutOrigin = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                sourceKey = "self-dev:written-without-an-origin",
+            ),
+        )
+        assertEquals(
+            ObjectiveOrigin.PLANNED.name,
+            database.autonomousMissionDao().objective(withoutOrigin)!!.origin,
+        )
+
+        // Through the production repository, an observed gap is stored as gap-derived …
+        assertEquals(
+            1,
+            repository.queueDevelopmentGaps(
+                listOf(
+                    DevelopmentGapPolicy.Signal(
+                        DevelopmentGapPolicy.SignalKind.NO_TESTS,
+                        "No test workflow exists on main.",
+                        "docs/NEXT_STEPS.md",
+                    ),
+                ),
+            ),
+        )
+        val fromGap = database.autonomousMissionDao().allObjectives()
+            .single { it.sourceKey.startsWith("gap:") }
+        assertEquals(ObjectiveOrigin.GAP.name, fromGap.origin)
+
+        // … and an owner-authored objective is not, even though it needs approval too.
+        assertTrue(
+            repository.queueOwnerObjective(
+                MasterMissionPolicy.Seed(
+                    key = "master:owner-income-idea",
+                    title = "Test one lawful income idea the evaluator rated WORTH_TESTING.",
+                    category = ObjectiveCategory.INCOME,
+                    priority = ObjectivePriority.NORMAL,
+                    requiresApproval = true,
+                ),
+            ),
+        )
+        assertEquals(
+            ObjectiveOrigin.PLANNED.name,
+            database.autonomousMissionDao().allObjectives()
+                .single { it.sourceKey == "master:owner-income-idea" }
+                .origin,
+        )
+    }
+
+    @Test
     fun anOwnerRequestedCycleNeverCancelsOneThatIsAlreadyRunning() {
         // APPEND_OR_REPLACE queues the owner's cycle behind the running one. REPLACE would cancel
         // it, leaving its run leased and the owner's action apparently doing nothing.
         assertEquals(ExistingWorkPolicy.APPEND_OR_REPLACE, AutonomousMissionScheduler.IMMEDIATE_CYCLE_POLICY)
         assertFalse(AutonomousMissionScheduler.IMMEDIATE_CYCLE_POLICY == ExistingWorkPolicy.REPLACE)
     }
+
+    /** The DDL default of one objectives column, as a fresh install actually declares it. */
+    private fun columnDefault(column: String): String? =
+        database.openHelper.writableDatabase
+            .query("PRAGMA table_info(autonomous_objectives)")
+            .use { rows ->
+                val name = rows.getColumnIndexOrThrow("name")
+                val defaults = rows.getColumnIndexOrThrow("dflt_value")
+                while (rows.moveToNext()) {
+                    if (rows.getString(name) == column) return rows.getString(defaults)
+                }
+                null
+            }
 
     private suspend fun queueObjective(
         status: String = ObjectiveStatus.AWAITING_APPROVAL.name,

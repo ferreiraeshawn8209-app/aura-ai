@@ -48,6 +48,18 @@ let a gap-derived objective queue its own missing branch again, forever.
   `aVersionEightDatabaseGainsOnlyTheDispatchClaimAndKeepsItsLease` now also asserts a queued gap
   objective is backfilled to `GAP` and a planned one stays `PLANNED`.
 
+**Fresh installs (added 2026-12-05, same change).**
+
+A fresh install never runs the migration chain: Room builds the schema straight from the entity, so the
+`DEFAULT 'PLANNED'` on the `ALTER` is what a row written without an origin keeps either way. It cannot
+be dropped — SQLite refuses to add a `NOT NULL` column without a default — so it is pinned instead:
+`AutonomousMissionRepositoryTest.aBrandNewDatabaseStoresTheRightOriginForGapAndOwnerObjectives` opens a
+database built by Room at the current version with **no** migration chain, reads
+`PRAGMA table_info(autonomous_objectives)` and asserts the column default is `'PLANNED'` (the entity's
+own value), asserts such a row reads back `PLANNED`, and then asserts that through the production
+repository a queued gap stores `GAP` while an owner-authored objective stores `PLANNED`. Rerun after
+that test → **143 tests, 0 failures, 0 errors, 0 skipped**; every earlier assertion was left intact.
+
 **Not verified.**
 
 - **No device upgraded a real database.** No emulator or phone ran 10 → 11; `adb devices -l` lists no
@@ -67,6 +79,8 @@ let a gap-derived objective queue its own missing branch again, forever.
   updates in place. `assembleDebug` → BUILD SUCCESSFUL in 1m 15s.
 - `56365437…d5b108` was built from the schema-10 tree and does **not** contain this change; approving
   it would test the earlier proposal card only.
+- The test and doc edits made after that build contain no code change (one KDoc comment and test sources
+  only), so the digest above still names this code.
 
 ## The implementation proposal is now shown next to its blocked objective — 2026-12-05
 

@@ -11,6 +11,12 @@ tests, 0 failures, 0 errors (was 139; +3). **Not verified:** no device or emulat
 database and nothing was installed. Fresh debug APK for this change:
 106,549,120 bytes, built 2026-12-05 06:36, SHA-256
 `46c1725e7cd896347f75f687544f3ea29f519bd73ea6483f8aa8423945379765`, awaiting owner approval.
+A fresh install never runs the migrations, so the `DEFAULT 'PLANNED'` on the `ALTER` (required by
+SQLite for a `NOT NULL` add, and identical to the entity's own default) is pinned rather than dropped:
+`aBrandNewDatabaseStoresTheRightOriginForGapAndOwnerObjectives` reads the column default on a database
+Room built at the current version with no migration chain (`'PLANNED'`), reads back a row written
+without an origin (`PLANNED`), and asserts the production repository stores `GAP` for a queued gap and
+`PLANNED` for an owner-authored objective → **143 tests, 0 failures**.
 
 ## 2026-12-05 — The implementation proposal is shown next to its blocked objective
 

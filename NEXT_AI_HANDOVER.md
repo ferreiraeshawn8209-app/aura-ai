@@ -5,9 +5,12 @@
 This is the live section; everything below it is the 2026-11-22 Issue #21 session and is kept as
 history (its branch and SHA notes are stale).
 
-- **Branch:** `feature/desktop-app`. **HEAD:** `1da2f14` before this session's commit;
+- **Branch:** `feature/desktop-app`. **HEAD:** `1da2f14` before this session's commits;
   `origin/feature/desktop-app` is verified and was at that same commit, so history and remote are
   no longer the blocker earlier entries describe.
+- **This session's commits (pushed to `origin/feature/desktop-app`):** `ba12cab` — the two
+  repository tests and their harness; `9d816e4` — the handover hash. A follow-up docs commit records
+  these hashes here.
 - **Working tree:** carries substantial unrelated uncommitted work (95 files) that this session did
   not touch. It was preserved; only this capability's test file and the documents were staged.
 - **Last capability shipped:** evidence-aware inspection reuse — a retry skips the read-only

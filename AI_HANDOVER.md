@@ -40,7 +40,7 @@ files, size caps, expected-base hash, real-diff inspection, tests/build on the w
 content-based rollback verified by an empty diff, owner approval before any PR). No write code
 exists yet and no merge/deploy path is proposed.
 
-**Commit:** `SEE_COMMIT_LINE` on `feature/desktop-app`, pushed to `origin`.
+**Commit:** `ba12cab` on `feature/desktop-app`, pushed to `origin`.
 
 ## A run that stopped before pinning reuses only its four file reads — 2026-12-05
 

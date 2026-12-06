@@ -412,7 +412,7 @@ class AutonomousMissionRepositoryTest {
 
         // The default branch advanced, so the files the recorded reads saw are not the current
         // ones and the four reads must not be reused.
-        coding.commit = OTHER_COMMIT
+        coding.baseCommit = OTHER_COMMIT
         repository.retryWithFreshVerification(id)
 
         val run = requireNotNull(ledger.run(id))
@@ -459,9 +459,11 @@ class AutonomousMissionRepositoryTest {
         val fresh = ledger.observeActivity(50).first()
             .first { it.message.contains("Read-only inspection pass finished") }
         assertTrue(fresh.detail.contains("pinned candidate commit changed"))
-        // The evidence now describes the commit that was actually observed.
+        // The evidence now describes the commit that was actually observed: the review branch moved
+        // to OTHER_COMMIT while the default branch stayed where it was, so the pass read the same
+        // files again and pinned the new candidate.
         assertEquals(OTHER_COMMIT, run.inspectionCommit)
-        assertEquals(OTHER_COMMIT, run.inspectionBaseCommit)
+        assertEquals(CANDIDATE, run.inspectionBaseCommit)
     }
 
     @Test
@@ -500,6 +502,94 @@ class AutonomousMissionRepositoryTest {
         assertTrue(
             activity.any { it.message.contains("Read-only inspection pass finished") },
         )
+    }
+
+    @Test
+    fun aPinnedRunWhoseBaseHeadMovedReadsTheWorkspaceAgainInsteadOfReusingIt() = runBlocking {
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:inspection-moved-base",
+            ),
+        )
+        coding.failedTests = 1
+
+        repository.approveObjective(id)
+        val first = requireNotNull(ledger.run(id))
+        assertEquals(CANDIDATE, first.candidateSha)
+        assertEquals(CANDIDATE, first.inspectionBaseCommit)
+        assertEquals(CANDIDATE, first.inspectionCommit)
+        assertEquals(4, coding.readFileCalls)
+
+        // The pinned commit is unchanged, but the default branch advanced: the files the recorded
+        // pass read are not the current ones, so the pinned commit alone proves nothing.
+        coding.baseCommit = OTHER_COMMIT
+        repository.retryWithFreshVerification(id)
+
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        // Still pinned to the same commit; that was never what decided reuse.
+        assertEquals(CANDIDATE, run.candidateSha)
+        assertEquals(4 + 4, coding.readFileCalls)
+        val activity = ledger.observeActivity(50).first()
+        assertTrue(activity.none { it.message.contains("Reused the recorded read-only inspection") })
+        // Both passes are in the audit history, and the refreshed one names what changed.
+        assertEquals(2, activity.count { it.message.contains("Read-only inspection pass finished") })
+        val refreshed = activity.first {
+            it.message.contains("Read-only inspection pass finished") &&
+                it.detail.contains("the base branch head is now")
+        }
+        assertTrue(refreshed.detail.contains("still pinned to"))
+        // The refreshed evidence describes the refs this pass actually read.
+        assertEquals(OTHER_COMMIT, run.inspectionBaseCommit)
+        assertEquals(CANDIDATE, run.inspectionCommit)
+    }
+
+    @Test
+    fun anInspectionThatCouldNotReadAFileRecordsNoEvidenceAndIsRepeatedInFull() = runBlocking {
+        val id = database.autonomousMissionDao().insertObjective(
+            AutonomousObjectiveEntity(
+                title = "Harden memory search",
+                category = "SELF_DEVELOPMENT",
+                priority = "NORMAL",
+                status = ObjectiveStatus.AWAITING_APPROVAL.name,
+                requiresOwnerApproval = true,
+                sourceKey = "self-dev:inspection-unreadable",
+            ),
+        )
+        coding.failedTests = 1
+        // One of the four inspection files cannot be read, so the pass cannot prove what it holds.
+        coding.unreadablePath = "TODO.md"
+
+        repository.approveObjective(id)
+        val first = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, first.status)
+        // A marker may be in the file that was not read, so a partial pass records no evidence.
+        assertNull(first.inspectionBaseCommit)
+        assertNull(first.inspectionCommit)
+        assertNull(first.inspectionRecordedAt)
+        assertEquals(4, coding.readFileCalls)
+        val partial = ledger.observeActivity(50).first()
+            .first { it.message.contains("Read-only inspection pass finished") }
+        assertTrue(partial.detail.contains("not readable: TODO.md"))
+
+        // The file reads again: with no evidence recorded, the retry has nothing to reuse.
+        coding.unreadablePath = null
+        repository.retryWithFreshVerification(id)
+
+        val run = requireNotNull(ledger.run(id))
+        assertEquals(SelfDevelopmentRunStatus.BLOCKED.name, run.status)
+        assertEquals(4 + 4, coding.readFileCalls)
+        val activity = ledger.observeActivity(50).first()
+        assertTrue(activity.none { it.message.contains("Reused the recorded read-only inspection") })
+        // Only the completed pass becomes evidence, and it describes the refs it read.
+        assertEquals(CANDIDATE, run.inspectionBaseCommit)
+        assertEquals(CANDIDATE, run.inspectionCommit)
+        assertNotNull(run.inspectionRecordedAt)
     }
 
     @Test
@@ -624,8 +714,16 @@ class AutonomousMissionRepositoryTest {
         var lastBuildFreshRun: Boolean? = null
         /** The commit the review branch resolves to; changed to script a moved branch. */
         var commit = CANDIDATE
+        /**
+         * The default branch head the inspection reads. Kept separate from [commit] so a test can
+         * move the default branch without moving the review branch: reuse is decided from what the
+         * recorded pass read there, not from the candidate branch alone.
+         */
+        var baseCommit = CANDIDATE
         /** False scripts a default branch head that cannot be read for the inspection. */
         var baseResolves = true
+        /** One inspection path that cannot be read, which makes its pass incomplete. */
+        var unreadablePath: String? = null
         /** How many of the scripted test run's tests fail. */
         var failedTests = 0
         /** Counters the inspection's remote reads are asserted against. */
@@ -659,7 +757,7 @@ class AutonomousMissionRepositoryTest {
             // branch does not make the default branch unreadable.
             if (ref == "main") {
                 return if (baseResolves) {
-                    Result.success(commit)
+                    Result.success(baseCommit)
                 } else {
                     Result.failure(GitHubApiException(404, message = "Not Found"))
                 }
@@ -716,6 +814,9 @@ class AutonomousMissionRepositoryTest {
          */
         override suspend fun readFile(owner: String, repo: String, path: String, branch: String): Result<String> {
             readFileCalls++
+            if (path == unreadablePath) {
+                return Result.failure(GitHubApiException(404, message = "Not Found"))
+            }
             return Result.success("No marker in the scripted workspace.\n")
         }
 

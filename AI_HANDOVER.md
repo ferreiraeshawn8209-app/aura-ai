@@ -1,3 +1,47 @@
+## Evidence reuse is now proven where it decides: a moved base and an unreadable file — 2026-12-06
+
+The reuse rule itself shipped earlier (`0e23ff1` full reuse, `60ebd2f` four-read reuse,
+`1da2f14` the documented limit), and its policy tests covered unchanged/changed commit, missing
+and stale evidence. Two branches of `AutonomousMissionRepository.inspectForRetry` had no
+repository-level test, and both are the "invalid or incomplete evidence" cases the rule turns on:
+the `CheckBase` mismatch (a **pinned** run whose default branch moved) and
+`complete = baseCommit != null && unreadable.isEmpty()` (a pass that could not read one of its
+four files). A moved base was only tested for the pin-blocked `CheckBaseReadsOnly` path, and an
+unreadable file was not scriptable at all.
+
+**Change — tests and their harness only. No production file was touched.**
+
+- `ScriptedCoding` gained `baseCommit`, separate from `commit`: the default branch head the
+  inspection reads is now its own scripted value, so a test can move the base without moving the
+  review branch. Two existing tests were corrected to say what they really simulate —
+  `aRetryOfARunThatStoppedBeforePinningStillReadsWhenTheBaseHeadMoved` now moves `baseCommit`, and
+  `aChangedPinnedCommitRunsTheInspectionAgain` now asserts the base stayed at `CANDIDATE` while only
+  the candidate moved (it previously passed only because one field drove both refs).
+- `unreadablePath` makes one inspection path fail; `readFile` returns a 404 for it.
+- `aPinnedRunWhoseBaseHeadMovedReadsTheWorkspaceAgainInsteadOfReusingIt`: commit unchanged, base
+  moved → four fresh reads, no reuse row, **both** passes in the audit history, the refreshed row
+  carrying "still pinned to …" plus "the base branch head is now …", evidence rewritten to the head
+  actually read, run still BLOCKED.
+- `anInspectionThatCouldNotReadAFileRecordsNoEvidenceAndIsRepeatedInFull`: one file unreadable → no
+  evidence columns written and the summary names `not readable: TODO.md`; once readable the retry
+  reads all four again and only then records evidence, still BLOCKED.
+
+**Results (actual).** `:app:testDebugUnitTest --tests "com.aura.ai.autonomy.*" --offline` →
+**BUILD SUCCESSFUL in 2m 24s, EXIT=0**; **16 suites / 138 tests / 0 failures / 0 errors /
+0 skipped** (`android/app/build/logs/autonomy-inspection-reuse-tests.log`).
+`AutonomousMissionRepositoryTest` went 16 → 18 tests and both new names are in its XML.
+
+**Not verified:** no device or emulator, nothing installed; no live GitHub call (the repository is
+scripted), so the reuse saving is still measured in read counts, not wall-clock API latency.
+
+**Design delivered, not implemented:** `docs/AURA_SELF_DEV_WRITE_CAPABILITY.md` specifies the next
+capability — a bounded write on an isolated `aura/self-dev-*` branch (path allow/deny lists, ≤ 5
+files, size caps, expected-base hash, real-diff inspection, tests/build on the written commit,
+content-based rollback verified by an empty diff, owner approval before any PR). No write code
+exists yet and no merge/deploy path is proposed.
+
+**Commit:** `SEE_COMMIT_LINE` on `feature/desktop-app`, pushed to `origin`.
+
 ## A run that stopped before pinning reuses only its four file reads — 2026-12-05
 
 Reuse never applied to a run that blocked before pinning — where most retries happen. The cause
@@ -2874,6 +2918,80 @@ Owner approved creating `directive/model-routing` from `directive/issue-21-canon
 - Firewall: `netsh advfirewall firewall show rule name=all dir=in` (runs unprivileged here) has **no inbound rule for TCP 1235, none for TCP 1234, and no rule naming LM Studio or Bionic**. Firewall profiles: Domain on, **Private on**, Public off; the Wi-Fi (`Beatkulture`, `Wi-Fi 3`) is categorized **Private**, so once serving is on, inbound would be dropped by the default block until a Private-profile allow rule exists.
 - Exact remaining blockers, in order: (1) LM Studio is bound to `127.0.0.1` only — its Developer/Server pane's local-network serving toggle must be turned on (and it must stay on, not only for the JIT port); (2) no Windows Firewall inbound allow rule exists for the serving port — add one for **TCP 1235** if the current port is kept, or **TCP 1234** if the port is changed to match Aura's default `http://192.168.8.18:1234/v1`; Private profile only, Public left off, no port-forwarding.
 - No source changed; no automated test applied to this check (it is a network/configuration probe, and the unit suite was unchanged). APK still `125e6bb4…935d89ab`, not installed. Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
+
+## Build-tab timing test: tooling ready, measurement blocked — 2026-12-06
+
+- **Phone is on adb again**: `CRT-NX1` as `adb-AYAV6R3707021141-9Vd6ZA._adb-tls-connect._tcp`, wlan0 `192.168.8.6`; PC still `192.168.8.18` on Private Wi-Fi `Beatkulture Wi-Fi 3`.
+- **Phone-side gate result for LM Studio, today: FAIL.** `curl http://192.168.8.18:1235/v1/models` returns `http=000 total=5.003` (dropped, not refused) and the same for 1234; nothing is listening on either port (`netstat` empty, no LM Studio process) and phone→PC `ping` is 100 % loss. Windows Firewall has Private inbound enabled with no allow rule for these ports.
+- **Firewall is the LAN blocker, established experimentally**: a plain Python listener on `0.0.0.0:1236` answered `127.0.0.1` but the phone never connected to `192.168.8.18:1236`, so the block is inbound filtering, not LM Studio's bind alone.
+- **A firewall-free route works**: `adb reverse tcp:1236 tcp:1236` + phone `curl http://127.0.0.1:1236/v1/models` → **http=200, connect=0.002 s, 110-byte body**, mapping removed afterwards. `LmStudioEndpointPolicy` accepts loopback (`isLocalOrPrivateHost`), so Aura can be pointed at `http://127.0.0.1:1235/v1` with LM Studio on its default loopback bind — no LAN exposure, no firewall change. Tailscale (`100.64.0.0/10` is also allowed) is a third route; a Tailscale interface is present.
+- **New tooling:** `tools/lmstudio-probe-counter.py` (`--mode serve` replies 200 with a models body; `--mode hold` accepts and never replies) logs each connection with a timestamp, which is how attempt count is proven — one connection = single attempt, two = retry. `tools/measure-build-probe.sh` provides `tunnel`/`untunnel` (adb reverse), `gate` (phone-side curl, exits 2 unless `http=200`) and `measure` (starts the counter, taps only a node whose exact text is `Refresh connection`, polls the card for `unreachable`, prints elapsed ms plus the counter's connections). If the button text is absent it exits 3 without tapping anything — important after the earlier blind-tap incident.
+- **Verified without installing anything:** `bash -n` clean; tunnel add/remove confirmed via `adb reverse --list`; gate exits 2 with a hint naming the tunnel route; measure exits 3 on the current screen (chat) with no tap and no counter log; PC-side counter answered `127.0.0.1` with 200.
+- **Bug fixed in both scripts:** they used `adb -t <serial>`, which only accepts a numeric transport id and failed with `invalid transport id` on the mDNS serial. `tools/measure-build-probe.sh` and `tools/install-approved-aura.py` now use `-s`.
+- **Not measured, and why:** the installed app is `lastUpdateTime 2026-11-21` — it predates the single-attempt probe, so timing it would only re-measure the old retry. Measuring the new behaviour needs the `60d5d626…` APK installed first, which is not approved. Nothing was installed or tapped.
+- To finish: approve/install `60d5d626c960e324162fc162edb81677db943619157e79e83ec4afa86efdfa35`; start LM Studio with its server on; open Aura's Build tab; `tools/measure-build-probe.sh measure <serial> 127.0.0.1:1235` (after `tunnel <serial> 1235`, with Aura's LM Studio URL set to `http://127.0.0.1:1235/v1`) or the LAN address once a rule exists. Expect one connection and ~3 s, versus two connections and ~6–7 s on the old build.
+- **Script relocated 2026-12-06:** `measure-build-probe.sh` moved from `android/app/build/acceptance/` to `tools/` because `gradle clean` deletes `android/app/build/` and would have taken the tool with it. It calls `tools/lmstudio-probe-counter.py` next to itself (no repo-root lookup at all) and writes its UI dump and counter log to `tools/test-ui/`, gitignored as `/tools/test-ui/` in the runtime-artifacts section, instead of into the build tree. Modes, exit codes and the exact-text `Refresh connection` tap guard are unchanged; `bash -n` clean and the old `acceptance/` directory is removed.
+- **Reviewed the moved script 2026-12-06:** the repo-root lookup (`ROOT`) had gone dead once the counter resolved to `$DIR/` and was removed, `tools/test-ui/` is now created once before the first dump instead of on every dump plus again later, the precondition reads the screen once (`SCREEN=$(texts)`) instead of parsing the same dump twice, and the gate uses `cmd || true` instead of `set +e`/`set -e`. Kept as-is deliberately: the in-repo `test-ui/` output directory (a temp dir would lose the UI dump that documents what was on screen when a tap was decided — the evidence that matters after the blind-tap incident) and a directory-level ignore rather than two filename rules. `bash -n` clean; unknown mode still exits 2; `gate` against a bogus serial exits 2 with the tunnel hint. Not re-run: tunnel/gate/measure against the phone. Follow-up whitespace tidy of `.gitignore`: `/tools/test-ui/` sits directly beside `**/*.log` in the runtime-artifacts block and the stray CR on the `/.aura-dj-state/` line is gone; `git check-ignore` still matches `tools/test-ui/probe-ui.xml` (via the directory rule) and `tools/test-ui/probe-counter.log` (via `**/*.log`).
+
+## Debug APK rebuilt from current source — 2026-12-06
+
+- `:app:assembleDebug` **BUILD SUCCESSFUL in 3m 28s**, EXIT=0 (`android/app/build/logs/assemble-debug-2026-12-06.log`). `packageDebug` executed; `compileDebugKotlin` was UP-TO-DATE because the focused test run had already compiled the debug variant after the edits.
+- **New APK:** `android/app/build/outputs/apk/debug/app-debug.apk`, 106,943,244 bytes, **SHA-256 `60d5d626c960e324162fc162edb81677db943619157e79e83ec4afa86efdfa35`** (previous, now stale: `0d5aafa9…`). Written to `app-debug.apk.sha256`.
+- Identity unchanged: `com.aura.ai.debug`, versionCode 1 / versionName 1.0.0, label `Aura AI`, signer `59df53c4…` (matches the installed-app signer the compare script asserts).
+- **Provenance checked, not assumed:** `AppBuilderRepository.kt` (04:57) and `LmStudioRepository.kt` (04:33) are older than their compiled classes (05:02 and 04:48), and the classes include `AppBuilderRepositoryKt$lmStudioBackendStatus$1.class` — the probe lambda from the cleanup. In the packaged dex, the removed branch's string `has not been checked yet` appears **0** times across all 20 `classes*.dex`, so the APK carries the cleaned mapping rather than the pre-review helper.
+- **Not installed.** Nothing was pushed to the device; no hash approved. Install needs this exact hash: `python tools/install-approved-aura.py <serial> android/app/build/outputs/apk/debug/app-debug.apk 60d5d626c960e324162fc162edb81677db943619157e79e83ec4afa86efdfa35`.
+- Git: local HEAD is now `1da2f14` on the working branch (earlier handover recorded `471ef9d4`; the tree has many uncommitted modifications). No remote was verified, so nothing was committed.
+
+## --compare-only reviewed; optional-hash bug fixed — 2026-12-06
+
+- **Bug fixed:** the backup directory name used `approved_hash[:8]`, so the new hash-free compare path crashed with `TypeError` after pulling the APK. Now `(approved_hash or candidate_hash)[:8]`, so a compare run's folder is named after the candidate hash it just printed.
+- **Simplified:** one flag strip and one arity check (`2|3` args in compare mode, exactly `3` for install) instead of two `if COMPARE_ONLY` parse blocks; `approved_hash = args[2] if len(args) == 3 else None`; a single `ADB` constant replaces three repeated `SDK / 'platform-tools/adb.exe'` builds; the report's `device` is the serial already in hand rather than an extra `getprop ro.serialno` round trip; `run-as id` moved into the install-only section because compare mode never tars app data.
+- **Read-only confirmation (command level):** a harness in the system temp folder ran the real script with `subprocess.run` stubbed and a canned phone, so the emitted command sequence could be inspected. Compare mode issued exactly eight commands — `apksigner verify` and `aapt dump badging` on the candidate, `adb shell getprop ro.product.model`, `adb shell pm path`, `adb pull <installed base.apk> <local copy>`, `apksigner`/`aapt` on that copy, `adb shell dumpsys package` — and the mutation filter (`install`, `uninstall`, `force-stop`, `exec-out`, `run-as`, `tar`, `rm`, `mkdir`, `push`) matched **none**. The candidate APK was byte-count unchanged. What this proves is the script's command list; the phone was stubbed, so nothing was exercised on a device.
+- **Also checked:** usage line for 2 or 4 args without the flag and for a lone serial with it; hash-free compare stops at the device assert with no phone; a wrong hash in compare mode still fails `Exact approved APK hash does not match`. The stub's backup folder was deleted; the three pre-existing `device-backups` folders are untouched.
+- Still not cut, and why: `identity()` runs on both APKs and asserts each against the `SIGNER` constant rather than comparing the two digest strings — equivalent, and it also catches a candidate signed by any other key. `dumpsys package` in compare mode reads `firstInstallTime` purely to report the identity that the later install must preserve.
+- Unchanged: nothing was installed, no phone was touched, no APK hash was approved. Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
+
+## Pre-install certificate check is scripted and gated — 2026-11-19
+
+- `tools/install-approved-aura.py` already verified the signer of **both** APKs (`identity()` on the candidate and on the pulled `installed-before.apk`), tarred app-private data with a SQLite `quick_check`, installed with `adb install -r`, then re-checked the installed hash, every backed-up file hash and `firstInstallTime`. It gained a **`--compare-only`** mode that stops right after cert/package/label/device checks and the copy of the installed APK, printing a JSON report and exiting 0 without force-stopping or touching data.
+- Run order once the phone appears in `adb devices` (serial from that output, e.g. `192.168.8.17:44337` or a USB serial):
+  1. `export MSYS_NO_PATHCONV=1`
+  2. `python tools/install-approved-aura.py --compare-only <serial> android/app/build/outputs/apk/debug/app-debug.apk` — **no hash needed**, so the certificate can be checked before any hash is approved. The report carries `candidateSha256`, which is the hash to approve.
+  3. If that prints `"mode": "compare-only"` with `signerSha256 59df53c4…`, run `python tools/install-approved-aura.py <serial> android/app/build/outputs/apk/debug/app-debug.apk <approved-sha256>` after the owner approves the hash. Install mode still requires it, and refuses a missing argument with a usage line; a hash supplied in compare mode is still enforced.
+- Rollback, in order of preference: (a) `adb -t <serial> install -r .gradle-aura-cache/device-backups/<dir>/installed-before.apk` — the script saved the APK it would replace, and matching signers make a downgrade install possible; (b) if the signer differs and Android refuses: `adb -t <serial> uninstall com.aura.ai.debug`, `adb -t <serial> install <backup>/installed-before.apk`, then `adb -t <serial> shell "run-as com.aura.ai.debug tar -xf -" < <backup>/private-data.tar`.
+- The 2026-11-19 tar (`android/app/build/backup/aura-data-preinstall-2026-11-19.tar`, 10.4 MB) is the older fallback; the app's settings changed during acceptance testing since then, so the fresh `private-data.tar` from the run itself is the rollback that matches the phone.
+- Smoke test without a device (all three paths, nothing installed): `python -m py_compile` passes; `--compare-only … <apk>` with no hash got through the candidate `identity()` (cert `59df53c4…`, `com.aura.ai.debug`, label `Aura AI`) and stopped at the adb device check; `--compare-only … <apk> deadbeef` fails `Exact approved APK hash does not match`; install mode without a hash prints the usage line.
+- Note: the `SIGNER` constant is `59df53c4…`, the same digest this machine's debug keystore produces, so the earlier `1889aa1e` note was a different digest form rather than a second key. The script asserts equality regardless.
+- Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
+
+## Build-tab connection change reviewed and simplified — 2026-11-19
+
+- Structural cut: `lmStudioBackendStatus(...)` took a nullable `result`, which created a "connection has not been checked yet" state that no production path could produce and that the caller had to work around by duplicating the blank-model gate. It now takes a `suspend () -> OllamaResult<List<LmStudioModel>>` probe: a saved model means exactly one probe, no model means `UNKNOWN` with no network call. One helper branch and one test state disappeared; `AppBuilderRepository`'s LM Studio arm is now a single call instead of a local variable plus a nullable `let`.
+- Tests: `AppBuilderLmStudioStatusTest` went 6 → 4 — dropped the test that only asserted the data-class default (`hostedBuilderStatusesDefaultToUnknownUntilAProviderAnswers`), dropped the now-impossible "saved model, no probe" case, and folded the blank-model case into `noSavedModelStaysUnknownAndIsNotProbed`, which also proves the probe is never invoked.
+- Deliberately kept: the `ready` flag beside `connection` (it is not redundant — `CONNECTED` without `ready` is the "server answered, model not listed" state and `ready` gates `generate()`); the separate Ollama arm (different model type and wording; sharing it would be an abstraction over two call sites); `availableModels` from the LM Studio probe.
+- Judgement call worth knowing: populating `availableModels` makes the Build tab show its model dropdown for LM Studio, which it never did before (there was no probe). It is useful — it gives a way out of the "does not list" dead end — but it is a UI change beyond the honesty fix, and cutting it would restore the previous card exactly.
+- Focused run: **BUILD SUCCESSFUL in 10m 47s**, **6 suites, 35 tests, 0 failures, 0 errors, 1 skipped** (`LmStudioLiveServerTest`). Log: `android/app/build/logs/builder-status-review-tests.log`.
+- Changed files: `android/app/src/main/java/com/aura/ai/builder/AppBuilderRepository.kt`, `android/app/src/test/java/com/aura/ai/builder/AppBuilderLmStudioStatusTest.kt`, plus these docs. `AppBuilderScreen.kt` unchanged. Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
+
+## Build-tab LM Studio probe is now single-attempt — 2026-11-19
+
+- Problem: the status card called `lmStudio.listModels(timeoutSeconds = 3)`, and `listModels` retried once (`MAX_ATTEMPTS = 2`, 350 ms delay), so an unreachable server cost ~6.4 s before the card said anything.
+- Fix: `LmStudioRepository.listModels` takes `maxAttempts: Int = MAX_ATTEMPTS` (coerced to 1..2) and loops on that count; `AppBuilderRepository` passes `maxAttempts = 1` for the status probe only. Chat keeps its one retry, and the Settings "Test & use / find models" path keeps the default two attempts, because those are user-initiated and a transient failure is worth retrying.
+- Result: an unreachable LM Studio now costs **one** 3 s attempt (~3 s worst case, plus DNS-free LAN connect) before the card reports `unreachable`. Verified by counting requests against a local fake server, not by stopwatch on the phone.
+- Tests added in `LmStudioRepositoryHttpTest`: `aStatusProbeCanAskForASingleAttemptAndGetsOne` (503 server + `maxAttempts = 1` → exactly 1 captured request, typed `OllamaError.Http(503)`, no success recorded) and `theDefaultListStillRetriesOnce` (default → 2 requests).
+- Focused run: `:app:testDebugUnitTest --tests "com.aura.ai.builder.*" --tests "com.aura.ai.data.remote.lmstudio.*"` → **BUILD SUCCESSFUL in 16m 19s**, **6 suites, 37 tests, 0 failures, 0 errors, 1 skipped** (the opt-in `LmStudioLiveServerTest`). Log: `android/app/build/logs/lmstudio-probe-attempts-tests.log`.
+- Environment note: the first attempt of that run failed in `--offline` mode with `No cached version of org.robolectric:robolectric:4.18.1` / `androidx.test.ext:junit:1.2.1` / `androidx.compose.ui:ui-test-junit4:1.7.6` — a dependency-cache gap, not a code failure. Re-running the same command **without** `--offline` resolved them into `.gradle-aura-cache`; later offline runs should work again.
+- **The APK at `app-debug.apk` (SHA-256 `0d5aafa9…`) predates this change**, so its hash is no longer the current source. A new build and a fresh hash are required before installing; nothing was installed.
+- Changed files: `android/app/src/main/java/com/aura/ai/data/remote/lmstudio/LmStudioRepository.kt`, `android/app/src/main/java/com/aura/ai/builder/AppBuilderRepository.kt`, `android/app/src/test/java/com/aura/ai/data/remote/lmstudio/LmStudioRepositoryHttpTest.kt`, plus these docs. Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
+
+## Debug APK built from current source for approval (not installed) — 2026-11-19
+
+- Command: `GRADLE_USER_HOME=.gradle-aura-cache ./gradlew.bat :app:assembleDebug --no-build-cache --no-daemon --offline --max-workers=1` → **BUILD SUCCESSFUL in 33m 17s**, `EXIT=0`. Log: `android/app/build/logs/assemble-debug.log`.
+- Artifact: `android/app/build/outputs/apk/debug/app-debug.apk`, 106,560,782 bytes, built 2026-12-06 03:32:07, `versionCode 1`, `versionName 1.0.0`.
+- **SHA-256: `0d5aafa9ff5cb49dcacb9363b66d782d6a6245e086a1e628bddf58ca02410233`** (also written to `app-debug.apk.sha256` beside it). Approved for installation only once the owner confirms this exact hash; **not installed, not pushed to the phone**.
+- Contents check: the dex carries the new Build-tab strings (`status unknown`, `needs a saved model`, `is not available`) plus `Local LM Studio`, i.e. the Build tab state machine is in this build. Realistic note: string presence proves the code shipped, not that the flow behaves on hardware.
+- Signing: `CN=Android Debug`, certificate SHA-256 `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b`. The earlier installed-build record noted signer `1889aa1e`, which is **not** this digest; before any install, compare certificates (`apksigner verify --print-certs` on both) to avoid `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and keep the 2026-11-19 data backup (`android/app/build/backup/aura-data-preinstall-2026-11-19.tar`) as the rollback.
+- Git remains `codex/aura-original` at `471ef9d4c34bc62758908b9efe1f5dff2af54941` with no remote; nothing committed.
 
 ## LM Studio on-device acceptance attempt — prerequisites still missing, nothing driven — 2026-11-19
 

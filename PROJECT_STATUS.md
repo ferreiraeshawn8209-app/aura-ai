@@ -1,3 +1,22 @@
+## 2026-12-06 — Reuse evidence is proven where it decides: moved base, unreadable file
+
+`AutonomousMissionRepository.inspectForRetry` had two untested branches, both in the
+"invalid or incomplete evidence" half of the reuse rule: the `CheckBase` mismatch for a pinned run
+whose default branch moved, and an inspection that could not read one of its four files. The test
+harness now scripts the base head separately from the review branch (`ScriptedCoding.baseCommit`),
+so a pinned run's base can move while its commit does not, and one inspection path can be made
+unreadable. Two existing tests were corrected to match what they actually simulate: the pin-blocked
+moved-base test moves `baseCommit`, and the changed-commit test now asserts the base stayed put
+while only the candidate moved (previously one field drove both refs). Two new repository tests:
+an unchanged pinned commit with a moved base re-reads all four files, appends a refreshed audit row
+naming both the unchanged pin and the new head, rewrites the evidence and keeps the run BLOCKED; an
+unreadable file records **no** evidence, names it in the summary, and the retry reads all four again
+before recording anything. No production code changed. Measured: `com.aura.ai.autonomy.*` →
+**BUILD SUCCESSFUL, EXIT=0, 16 suites, 138 tests, 0 failures, 0 errors, 0 skipped**;
+`AutonomousMissionRepositoryTest` 16 → 18. **Not verified:** no device, nothing installed, no live
+GitHub call. Next capability is designed (not implemented) in
+`docs/AURA_SELF_DEV_WRITE_CAPABILITY.md`.
+
 ## 2026-12-05 — A run that stopped before pinning reuses only its four file reads
 
 `DevelopmentGapInspection` records inspection evidence whenever its four file reads completed
@@ -644,6 +663,50 @@ Automatic routing is now a saved, configurable order that defaults to local-firs
 - From the Honor (`adb shell curl`): `192.168.8.18:1235/v1/models` and `:1234/v1/models` both fail to connect (code 000 after 8 s), while `192.168.8.18:11434/api/tags` returns HTTP 200 in 0.05 s — the phone's LAN path is healthy, only LM Studio's port is unreachable.
 - LM Studio (`Bionic.exe`, pid 2980) listens on **127.0.0.1:1235 only**; `/v1/models` is HTTP 200 locally but dead on the LAN IP even from the PC. No inbound firewall rule exists for TCP 1235 or 1234, Private profile is enabled and the Wi-Fi is Private.
 - Blockers: enable LM Studio's local-network serving toggle, then add a Private-profile inbound allow rule for **1235** (or **1234** if the port is changed to match the app default). Nothing was changed on the phone or PC.
+
+## 2026-12-06 — Build-tab timing test prepared, not measured
+
+- Phone back on adb (`CRT-NX1`, wlan0 `192.168.8.6`). Phone-side gate to LM Studio FAILS: `192.168.8.18:1235` times out (dropped), nothing listening, no LAN allow rule; ping 100 % loss.
+- Firewall confirmed as the LAN blocker: a test listener on `0.0.0.0:1236` answered loopback but the phone could not connect to `192.168.8.18:1236`.
+- `adb reverse tcp:1236 tcp:1236` works (phone → `127.0.0.1:1236` gave http=200 in 2 ms), and `LmStudioEndpointPolicy` permits loopback, so the timing test needs no firewall change.
+- Added `tools/lmstudio-probe-counter.py` (counts probe connections; serve/hold modes) and `tools/measure-build-probe.sh` (tunnel/untunnel/gate/measure; taps only exact `Refresh connection`, exits 3 otherwise). Both verified without installing; `-t`→`-s` adb flag bug fixed in this script and in `tools/install-approved-aura.py`. The script was moved out of `android/app/build/acceptance/` into `tools/` so `gradle clean` cannot delete it, with its UI dump and counter log now in `tools/test-ui/` (ignored via `/tools/test-ui/`); modes and guards unchanged, and a follow-up review dropped the then-dead repo-root lookup and the duplicate output-dir creation.
+- Measurement itself blocked: installed app is the 2026-11-21 build (pre-single-attempt), and `60d5d626…` is not approved for install.
+
+## 2026-12-06 — debug APK rebuilt
+
+- `:app:assembleDebug` BUILD SUCCESSFUL (3m 28s). New `app-debug.apk` 106,943,244 bytes, SHA-256 `60d5d626c960e324162fc162edb81677db943619157e79e83ec4afa86efdfa35`; supersedes the stale `0d5aafa9…`.
+- Includes the single-attempt status probe and the `lmStudioBackendStatus` probe-lambda cleanup: compiled classes are newer than both edited sources, and the removed `has not been checked yet` branch text is absent from all packaged dex files.
+- Identity unchanged: `com.aura.ai.debug` 1.0.0, label `Aura AI`, signer `59df53c4…`. **Not installed**; approval of the hash above is still needed.
+
+## 2026-12-06 — compare-only path reviewed
+
+- Fixed the hash-free compare crash (`approved_hash[:8]` on `None`; folder now falls back to the candidate hash). Simplified argument parsing to one arity check, one `ADB` constant, no extra `getprop ro.serialno` call, and `run-as id` moved to install-only.
+- Compare mode's eight emitted commands were inspected with a stubbed `subprocess.run`: `getprop`, `pm path`, `pull`, `dumpsys`, plus local `apksigner`/`aapt` — no `install`, `uninstall`, `force-stop`, `exec-out`, `run-as`, `tar`, `push`. Phone was stubbed, so this is a command-list guarantee, not device evidence.
+- Nothing installed; candidate hash still unapproved; APK on disk is still `0d5aafa9…`.
+
+## 2026-11-19 — install gated by a scripted certificate check
+
+- `tools/install-approved-aura.py --compare-only <serial> <apk>` verifies the candidate's signer, package and label, pulls the installed `base.apk`, verifies the same signer on it, and exits 0 without modifying the phone. The hash argument is optional there — it prints `candidateSha256` to approve — but still enforced when supplied, and mandatory for install mode. The full run (same command minus the flag) then backs up app data + the replaced APK, installs, and re-verifies hashes and `firstInstallTime`.
+- Rollback: reinstall `<backup>/installed-before.apk`, or uninstall → reinstall → `run-as … tar -xf -` with `<backup>/private-data.tar`. The fresh backup from that run matches the phone; the 2026-11-19 tar is the older fallback.
+- Dry check with no device passed hash + candidate identity and stopped at the device assert; nothing installed.
+
+## 2026-11-19 — Build-tab connection mapping simplified
+
+- `lmStudioBackendStatus` now takes a probe lambda instead of a nullable result, removing the unreachable "not checked yet" state and the caller's duplicated blank-model gate; no model means `UNKNOWN` with no network call.
+- `AppBuilderLmStudioStatusTest` 6 → 4 tests: default-value and impossible-state tests dropped, blank-model case now also asserts the probe never runs. Focused run BUILD SUCCESSFUL, **6 suites, 35 tests, 0 failures, 1 skipped**.
+- Open judgement call: the probe populates `availableModels`, so the Build tab now shows a model dropdown for LM Studio where it previously showed none.
+
+## 2026-11-19 — Build-tab probe is one attempt
+
+- `LmStudioRepository.listModels` gained `maxAttempts` (default 2); `AppBuilderRepository`'s status probe now passes `maxAttempts = 1`, so an unreachable server costs one 3 s attempt instead of ~6.4 s. Chat and the Settings model test keep their retry.
+- Tests: 2 new in `LmStudioRepositoryHttpTest` (single attempt = 1 request; default = 2). Focused run BUILD SUCCESSFUL, **6 suites, 37 tests, 0 failures, 1 skipped** (opt-in live test).
+- The previously handed APK (`0d5aafa9…`) predates this tweak; a rebuild and new hash are needed before install. First test attempt failed offline on uncached Robolectric/AndroidX-test artifacts; the networked rerun cached them.
+
+## 2026-11-19 — debug APK built for approval, not installed
+
+- `:app:assembleDebug` → BUILD SUCCESSFUL (33m 17s), `app-debug.apk` 106,560,782 bytes, versionCode 1 / versionName 1.0.0.
+- SHA-256 `0d5aafa9ff5cb49dcacb9363b66d782d6a6245e086a1e628bddf58ca02410233` — awaiting owner approval; nothing installed. Signer cert SHA-256 starts `59df53c4…`, which differs from the previously recorded `1889aa1e`; compare certs before installing and keep the 2026-11-19 data backup.
+- Dex contains the new Build-tab strings, so the LM Studio error wording, chat header, dashboard rows and Build tab state are all in this build; on-device behaviour is still unverified.
 
 ## 2026-11-19 — LM Studio acceptance blocked before UI work
 

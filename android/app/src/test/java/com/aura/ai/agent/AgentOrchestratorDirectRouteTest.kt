@@ -6,13 +6,17 @@ import com.aura.ai.agent.tool.ToolResult
 import com.aura.ai.data.remote.CloudChatRepository
 import com.aura.ai.data.remote.ProviderChatRouter
 import com.aura.ai.data.remote.ollama.ChatChunk
+import com.aura.ai.data.remote.ollama.OllamaChatMessage
 import com.aura.ai.data.remote.ollama.OllamaRepository
+import com.aura.ai.data.local.entity.MemoryEntity
 import com.aura.ai.data.repository.MemoryRepository
 import com.aura.ai.data.repository.ResearchKnowledgeRepository
 import com.aura.ai.data.repository.SkillRepository
 import com.aura.ai.data.settings.AiProvider
 import com.aura.ai.data.settings.SettingsRepository
 import com.aura.ai.data.settings.T1000Settings
+import com.aura.ai.voice.EmergencyStopController
+import com.aura.ai.voice.Speaker
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -26,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -45,7 +50,7 @@ class AgentOrchestratorDirectRouteTest {
         val events = orchestrator.run("Remember that my API key is sk-or-v1-1234567890abcdef").toList()
 
         assertTrue(events.filterIsInstance<AgentEvent.Answer>().single().text.contains("can't save"))
-        verify(memory, never()).remember(any(), any(), any(), any())
+        verify(memory, never()).remember(any(), any(), any(), any(), any(), anyOrNull())
         verify(ollama, never()).chat(any(), any(), any(), any(), any(), anyOrNull(), anyOrNull())
         verify(cloud, never()).chat(any(), any(), any(), any(), anyOrNull())
     }
@@ -174,6 +179,8 @@ class AgentOrchestratorDirectRouteTest {
             ),
         ).also { whenever(it.hasCloudApiKey()).thenReturn(true) }
         val ollama = mock<OllamaRepository>()
+        val memory = mock<MemoryRepository>()
+        val savedPreference = MemoryEntity(type = "PREFERENCE", content = "The user prefers concise spoken replies.")
         whenever(
             ollama.chat(
                 model = eq("qwen3:1.7b"),
@@ -186,20 +193,25 @@ class AgentOrchestratorDirectRouteTest {
             ),
         ).thenReturn(flowOf(ChatChunk.Delta("I'm doing well."), ChatChunk.Done(4)))
         val cloud = mock<CloudChatRepository>()
-        val orchestrator = orchestrator(settings, emptySet(), ollama, cloud)
+        val orchestrator = orchestrator(settings, emptySet(), ollama, cloud, memory = memory)
+        // Set after the helper's default, so this test's saved preference is what recall returns.
+        whenever(memory.recallRelevant(any(), any(), any())).thenReturn(listOf(savedPreference))
 
         val events = orchestrator.runVoice("How's your day going?").toList()
 
         assertEquals("I'm doing well.", events.filterIsInstance<AgentEvent.Answer>().single().text)
+        val capturedMessages = argumentCaptor<List<OllamaChatMessage>>()
         verify(ollama, times(1)).chat(
             model = eq("qwen3:1.7b"),
-            messages = any(),
+            messages = capturedMessages.capture(),
             temperature = any(),
             timeoutSeconds = eq(30),
             numCtx = eq(2048),
             numPredict = eq(80),
             hostedCloud = eq(false),
         )
+        assertTrue(capturedMessages.firstValue.first().content.contains(savedPreference.content))
+        verify(memory, times(1)).recallRelevant(eq("How's your day going?"), eq(AgentPrompts.MAX_VOICE_MEMORIES), any())
         verify(cloud, never()).chat(any(), any(), any(), any(), anyOrNull())
     }
 
@@ -565,15 +577,19 @@ class AgentOrchestratorDirectRouteTest {
         assertEquals(null, publish.receivedArgs)
     }
 
-    private fun orchestrator(
+    private suspend fun orchestrator(
         settings: SettingsRepository,
         tools: Set<Tool>,
         ollama: OllamaRepository,
         cloud: CloudChatRepository,
         memory: MemoryRepository = mock(),
         researchKnowledge: ResearchKnowledgeRepository = mock(),
-    ): AgentOrchestrator = AgentOrchestrator(
-        chatRouter = ProviderChatRouter(ollama = ollama, cloud = cloud, settings = settings),
+    ): AgentOrchestrator {
+        // Recall is relevance-ranked against a real database; a mock must return an empty list
+        // rather than null, because the prompt takes a non-null list of saved memories.
+        whenever(memory.recallRelevant(any(), any(), any())).thenReturn(emptyList())
+        return AgentOrchestrator(
+        chatRouter = ProviderChatRouter(ollama = ollama, cloud = cloud, settings = settings, lmStudio = mock()),
         settings = settings,
         memory = memory,
         researchKnowledge = researchKnowledge,
@@ -581,7 +597,9 @@ class AgentOrchestratorDirectRouteTest {
         registry = ToolRegistry(tools),
         learning = mock<LearningEngine>(),
         json = Json,
-    )
+        emergencyStop = EmergencyStopController(settings, mock<Speaker>()),
+        )
+    }
 
     private fun settings(config: T1000Settings): SettingsRepository = mock<SettingsRepository>().also {
         whenever(it.settings).thenReturn(flowOf(config))

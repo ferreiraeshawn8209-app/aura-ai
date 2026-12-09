@@ -1,3 +1,939 @@
+**Where this build stands — 2026-12-09.**
+
+- **Implemented:** memory provenance, confidence and lifecycle (schema 13 + `MemoryProvenanceMigration12To13`); relevance-ranked recall with usage marking; explicit corrections that retire the old memory as `SUPERSEDED`; duplicate merge and expiry marking; prompt lines that label inferred, uncertain and possibly outdated memories; the unreachable second execution path (`agent/core/AgentPipeline`, its `ToolRegistry`, `AgentModule` and test) removed so `AgentOrchestrator` is the only boundary.
+- **Unit tested:** full module `:app:testDebugUnitTest` on 2026-12-09 — **236 suites, 1238 tests, 0 failures, 0 errors, 2 skipped** (`/tmp/aura-final-check-2.log`). New memory suites: 27 tests. Three earlier full runs failed on test-harness assumptions, not on weakened production behaviour; the only production fix they caused is the duplicate-column guard in the migration.
+- **Built:** `android/app/build/outputs/apk/debug/app-debug.apk`, SHA-256 `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`, 106,411,576 bytes, 2026-12-09 02:53.
+- **Installed:** no. The previous build `5cf1115f…` is still on the phone. This APK needs owner approval of the exact digest.
+- **Hardware verified:** nothing on this build. The emergency stop was hardware-verified on `5cf1115f…` (see below). Persistence across a real restart, a correction changing a later reply, and the memory migration on a device are unverified.
+- **Docs:** root `HANDOVER.md` and `docs/AURA_T1000_PROGRESS.md` now exist; the latter was previously missing despite being cited.
+
+
+## Memory foundation and one execution boundary — 2026-12-09
+
+**Audit first.** `AgentOrchestrator` is the only path used by `ChatViewModel` and `WakeWordService`.
+`agent/core/AgentPipeline` had no caller and no registered tools, so it could never execute. It was
+removed with `agent/core/ToolRegistry`, `di/AgentModule` and `ToolRegistryTest`; `AgentRepository`
+and the `agent_actions` table stay, so stored audit rows are preserved. `autonomyEnabled` is read
+by the orchestrator and gates the direct route and `executeStep` in code. `T1000MemoryRepository`
+does not exist; `MemoryRepository` is the store, and it was extended rather than duplicated.
+`docs/AURA_T1000_PROGRESS.md` did not exist before this session.
+
+**Memory changes.** `MemoryEntity` gains provenance, confidence, status, `supersededBy`,
+`lastUsedAt`, `useCount` and `expiresAt`. `MemoryQuality` decides confidence decay and labels;
+`MemoryRetrieval` ranks by request words, importance, confidence, recency and use; `MemoryMaintenance`
+decides duplicates, conflicts and the correction target. `MemoryRepository.recallRelevant` replaces
+the unordered recall in both prompt paths and marks used memories. `applyCorrection` saves the new
+statement as `USER_CONFIRMED` and retires the old one as `SUPERSEDED`; nothing is deleted.
+`consolidate` merges duplicates and marks expired memories `OUTDATED`. Prompts now print each memory
+with its label and instruct the model to treat inferred or uncertain memories as assumptions.
+
+**Corrections.** `MemoryCorrectionCommand` matches only explicit correction phrases, rejects
+questions, acknowledgements and credential text, and runs before any model call. A correction can
+only replace a memory with high word overlap, so an unrelated sentence does not overwrite anything.
+
+**Schema 13.** Seven new memory columns with defaults; existing rows become ACTIVE owner statements.
+The migration skips a column that already exists, so a partially applied upgrade finishes; Room
+still validates the complete schema. All migration test chains were extended to 12→13.
+
+**Verification actually run.** `./gradlew :app:testDebugUnitTest :app:assembleDebug` → BUILD
+SUCCESSFUL, `EXIT=0`; 236 suites / 1238 tests / 0 failures / 0 errors / 2 skipped. APK 106,411,576
+bytes, SHA-256 `241ce5ee…`, built 02:53. **Not installed and not device-tested.**
+
+**Next.** Owner approval of `241ce5ee…`, install with `adb install -r`, then prove persistence across
+a restart, a correction changing a later reply, and that `STOP KULTURE AURA` still latches. After
+that: persist an interrupted chat plan and offer resume.
+
+
+## Previous status — 2026-12-08
+
+**Where this build stands — 2026-12-08.**
+
+- **Implemented:** the typed stop goes through `EmergencyStopController.engage()` (latch, silence speech, hands-free off); `WakeWordStartup.shouldStart()` takes a required `emergencyStopEngaged` input and refuses a start while latched; `WakeWordService.onCreate` feeds its saved latch into that same call; `SettingsRepository.setWakeWord(true)` is a no-op while latched.
+- **Unit tested:** last Gradle run 2026-12-08 19:27 — 4 suites, **37 tests, 0 failures, 0 errors, 0 skipped** (`AgentOrchestratorDirectRouteTest` 28, `WakeWordStartupTest` 2, `AgentOrchestratorEmergencyStopTest` 3, `EmergencyStopControllerTest` 4). That was a focused run; no full-suite run covers these edits (the last full-suite figures, 232 suites / 1212 tests on 2026-12-07, predate the churn fix). `setWakeWord`'s latch guard needs Android `DataStore`, so it has no offline test.
+- **Built:** `android/app/build/outputs/apk/debug/app-debug.apk`, SHA-256 `5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107`, 106,470,112 bytes, 2026-12-08 19:32.
+- **Installed:** that same hash on the CRT-NX1 (`com.aura.ai.debug`, versionName 1.0.0, versionCode 1) with `adb install -r` at 2026-12-08 22:18:18; app data kept (`firstInstallTime` still 2026-10-30 01:25:43).
+- **Hardware verified (2026-12-08 23:52):** typed `stop KULTURE aura` latched — saved `wake_word_enabled = 0`, `emergency_stop_engaged = 1`; header "Turn on …" and card "Wake phrase is off"; reply "Stopped. Aura stays off until you clear the emergency stop in Settings." Churn: 2 refused start requests inside the stop's focus burst, then none (old build: 8 in ~2 s plus 5 after a reopen). Header toggle and card Enable while stopped each cost one refused start; the UI stayed OFF and the setting was not rewritten.
+- **Not verified:** all three spoken checks (quiet standby, mid-conversation, during "Standing by. Go ahead.") — no Vosk transcript exists for this build. Also open: the two residual starts, the post-clear reply latency, the watchdog device test, the live-model runs.
+
+
+## Typed emergency stop proven on the installed build; churn reduced to a short burst — 2026-12-08 23:52–23:59
+
+**Setup.** The owner left the phone idle on Aura. `dumpsys window` reported
+`mCurrentFocus=Window{… com.aura.ai.debug/com.aura.ai.MainActivity}` and `topResumedActivity` the
+same activity, keyboard down. Baseline from `files/datastore/t1000_settings.preferences_pb`:
+`wake_word_enabled = 1`, `emergency_stop_engaged = 0`, mtime still 2026-12-07 14:53; `WakeWordService`
+(pid 6192) was running and finalizing speech. Logcat was cleared at 23:50:47 so every later line
+belongs to the test.
+
+**Typed the phrase.** `adb shell input tap 280 1900` focused the composer, `adb shell input text
+'stop%sKULTURE%saura'` filled it, and the send icon at (972,1857) on 1080×2388 submitted it. Three
+earlier taps at (967,1775) landed on the composer itself and did not send — the send icon sits lower
+than its glyph suggests; (972,1857) is the reliable target.
+
+**SwiftKey changed the case, not the phrase.** The keyboard auto-capitalised, so the bubble and the
+orchestrator received **"Stop Kulture aura"**, not the typed capitals. `EmergencyStopPhrase.matches`
+normalises case, so the stop still fired; this is the only wording the app saw.
+
+**Result: latch engaged.** The chat showed the sent bubble, then the reply **"Stopped. Aura stays off
+until you clear the emergency stop in Settings."**, the header changed to **"Turn on …"** with the
+muted-microphone icon, and the card changed to **"Wake phrase is off — Tap Enable to let Aura listen
+for 'Yo, yo, yo.'"**. The stored settings became `wake_word_enabled = 0`, `emergency_stop_engaged = 1`
+(mtime 23:56), so the typed path really did run `engage()` and turn hands-free off.
+
+**Churn count.** In the 1.5 s around the send (23:56:29.5–23:56:30.93) logcat shows **2** `RESUME`
+start requests, **2** `W/WakeWordService: Emergency stop is engaged; halting hands-free listening`, and
+**3** `Destroying wake service` lines; the running listener from before the stop was the third
+destroy. After 23:56:30.93 there was **no further wake-service activity** until the owner tapped the
+toggle. This is the old defect reduced from 8 cycles in ~2 s (and 5 more after reopen) to two
+refused requests inside the stop's own frame burst. The latch held for every one of them.
+
+**Why two, not zero.** `MainActivity.checkWhetherWakeListenerCanResume()` runs from both `onResume`
+and `onWindowFocusChanged`; each launch reads the settings snapshot with `settings.first()`. The two
+starts are checks that read `(wakeWordEnabled = true, emergencyStopEngaged = false)` from DataStore
+before `engage()` finished its write, and the IME hide at 23:56:30.43 produced the matching focus
+change. `WakeWordService.onCreate` refused both on the in-memory latch, which is the backstop the
+design keeps. Removing even these two needs the resume check to read the in-memory latch first; that
+is not done.
+
+**Toggle while stopped: stays OFF, but still costs one refused start.** Tapping the header at
+(820,92) at 23:58:53 and the card's **Enable** at (880,586) at 23:59:24 each produced exactly one
+`RESUME` → halt → destroy cycle, and the UI stayed **"Turn on …" / "Wake phrase is off"** both times.
+The settings file was not rewritten (mtime still 23:56, `wake_word_enabled = 0`), so
+`SettingsRepository.setWakeWord(true)` did refuse to re-arm the latch. The remaining one-shot start
+comes from a caller that asks the service for a start without consulting the stored latch; it is
+harmless (the service halts itself) but it is the last visible churn path.
+
+**Source changes this session: none.** The installed `5cf1115f…` was tested as built; only the four
+project documents changed.
+
+**Not verified.** All three spoken checks (quiet standby, mid-conversation, during "Standing by. Go
+ahead.") — no human voice was available and no Vosk transcript exists for this build. The earlier
+multi-minute post-clear reply latency, the watchdog device test and the live-model runs are also
+still open.
+
+
+## Post-latch wake-listener churn traced and fixed — 2026-12-07
+
+**Cause (traced in source, matching the logcat).** Two entry points latch the stop and only one
+used the controller. The **typed** path — `AgentOrchestrator.runInternal()` — did
+`settings.setEmergencyStopEngaged(true)` and nothing else; `EmergencyStopController.engage()`
+(speaker stop + `setWakeWord(false)`) was only reached by the **spoken** path in
+`WakeWordService.haltForEmergencyStop()`. So after a typed stop the latch was saved while
+`wakeWordEnabled` stayed `true`:
+
+1. `MainActivity.checkWhetherWakeListenerCanResume()` re-read `wakeWordEnabled = true` on every
+   `onResume`/`onWindowFocusChanged` (a burst of focus changes arrives with each IME open/close)
+   and called `WakeWordService.start()`;
+2. `WakeWordService.onCreate()` read the saved latch, moved to `INACTIVE` and called `stopSelf()`,
+   so each request became a start/halt cycle — the observed 8 cycles in ~2 s, 5 more after reopen;
+3. the hands-free toggle and header read `state.wakeWordEnabled`, which was still `true`, so they
+   showed ON while stopped.
+
+**Fix.** `AgentOrchestrator` now takes `EmergencyStopController`, and its phrase branch calls
+`emergencyStop.engage()` instead of writing the flag alone, so typed and spoken stops share one
+halt (latch, silence speech, hands-free off). `WakeWordStartup.shouldStart()` gained a required
+`emergencyStopEngaged` input and refuses a start while latched; `MainActivity` reads both flags
+from the single settings snapshot it already took, passes it, and no longer posts the "unlock to
+resume" notification during a stop. The latch is not
+weakened: the new input can only suppress starting, `WakeWordService.onCreate` still refuses if a
+start slips through, and `clear()` still has exactly one caller, the Settings action.
+
+**Consequence to expect.** After a stop the owner clears in Settings and hands-free stays **off**
+until they re-enable it — the typed path now turns it off exactly like the spoken path did. That
+is why the toggle reads OFF instead of lying ON.
+
+**Review with fresh eyes, 2026-12-08.** Three findings, all applied:
+
+1. *The guard earns its place, but the service must feed it too.* `shouldStart`'s latch input is not
+   redundant beside `onCreate`: `engage()` writes the latch and `setWakeWord(false)` as two separate
+   suspending DataStore transactions, so a resume check can observe `(latched = true,
+   wakeWordEnabled = true)` in between. `WakeWordService.onCreate` used to test the latch by hand and
+   then call `shouldStart` with the default `false`; that second hand-written rule is gone — the
+   saved latch is now one input of the one policy call, with the notification text chosen from it.
+   The default was removed from `shouldStart` so no caller can skip the input silently.
+2. *One restart path remained.* The chat and Settings hands-free toggles and `HandsFreeModeTool` call
+   `settings.setWakeWord(true)`; while latched that re-armed the setting and started a service that
+   immediately refused — the same lie as the original report (toggle ON, nothing listening).
+   `SettingsRepository.setWakeWord` now refuses `true` while the latch sits in the same DataStore
+   transaction it already edits, and mirrors the stored value rather than the requested one, so every
+   caller inherits the rule. Everything else was checked: `MainActivity` (guarded),
+   `ChatViewModel.rearmWakeWordIfEnabled` (reads the setting, now false), `WakeWordBootReceiver`
+   (skips on the latch), `HandsFreeModeTool` (unreachable — the orchestrator answers a latched turn
+   before tools), `AuraWatchdog` (only stops the service).
+3. *Latch strength is unchanged.* Every new check can only suppress starting; `clear()` still has
+   exactly one caller, the Settings action; the live `engaged` collector in the service still halts
+   an already-running listener.
+
+**Verified (offline unit tests).** `WakeWordStartupTest` 2, `AgentOrchestratorEmergencyStopTest` 3
+(now asserts `setWakeWord(false)` for a typed stop), `EmergencyStopControllerTest` 4,
+`AgentOrchestratorDirectRouteTest` 28 — 37 tests, 0 failures, 0 skipped, re-run after the review edits
+(`WakeWordStartupTest` now passes `emergencyStopEngaged` explicitly in all four assertions).
+`:app:assembleDebug` succeeded; APK SHA-256
+`5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107` (106470112 bytes, built
+2026-12-08 19:32), which supersedes the unreleased `c6e6b7ea…`. Not installed. The `setWakeWord`
+latch guard needs Android `DataStore`, so it has no offline unit test and is compile-verified only.
+
+**Not verified.** Nothing was run on the CRT-NX1 for this change: the churn count, the toggle
+reading OFF, and the spoken checks remain unproven on hardware until a build is approved and
+installed. Install requires the owner's approval of the exact hash above.
+
+## Install attempt blocked: approved hash gone, phone off ADB — 2026-12-08
+
+**Task.** The owner approved installing `c6e6b7ea703bd82722e1fc0da1763739a2f6211138853fbeccdf87c4a16454cd`
+and re-running the typed-latch test. **Outcome: not installed.**
+
+1. *The approved binary no longer exists.* The fresh-eyes review in this session (see the section
+   above) edited `WakeWordService.kt`, `SettingsRepository.kt` and `WakeWordStartup.kt`, then rebuilt
+   and overwrote `android/app/build/outputs/apk/debug/app-debug.apk`. Verified on disk now:
+   `5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107`, 106470112 bytes, mtime
+   2026-12-08 19:32:54 +0200. No other `.apk` exists in the workspace, so `c6e6b7ea…` cannot be
+   installed or recovered; a Gradle rebuild would not reproduce it byte-for-byte.
+2. *The phone is not on ADB.* `adb devices -l` reports an empty device list and
+   `adb mdns services` discovers no service, so the CRT-NX1 (`adb-AYAV6R3707021141-9Vd6ZA`) is not
+   reachable for an install or a logcat read.
+
+**Unchanged.** Nothing was installed, uninstalled, cleared or downgraded on either handset; the
+installed build is still `4c2817db…` with its data intact. No logcat was captured, so the churn
+count and the hands-free toggle state remain unverified on hardware.
+
+**Next step (done 2026-12-08 22:18 — see the section above).** Approve `5cf1115f…` and re-enable wireless debugging, then
+`adb install -r` it, type `stop KULTURE aura`, and count wake-service start/halt cycles in logcat
+(expect none) while confirming the toggle reads OFF.
+
+## Installed the reviewed build; device latch test still not run — 2026-12-08 22:18
+
+**Approved and installed.** The owner approved `5cf1115f…` and re-enabled wireless debugging. The
+CRT-NX1 came back as two TLS transports. The APK on disk hashed to
+`5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107` (106470112 bytes) and
+`adb install -r` reported Success. Data preserved: `firstInstallTime` is still 2026-10-30 01:25:43,
+`lastUpdateTime` is now 2026-12-08 22:18:18.
+
+**Baseline read before the test.** `files/datastore/t1000_settings.preferences_pb` decoded as
+`wake_word_enabled = 1` and `emergency_stop_engaged = 0`; `dumpsys activity services` showed
+`WakeWordService` running (pid 6192) and logcat showed it finalizing speech, so the "no restart
+churn" claim has a real baseline to compare against.
+
+**Typed test: not run.** Twice the phone left Aura between the foreground check and the injected tap
+(theme store at 22:23, launcher shortly after 22:25) because the owner is using the handset, so the
+taps landed outside the app. No phrase was entered, no emergency-stop event appeared in logcat, and
+the settings file's mtime is still 2026-12-07 14:53 — the latch never engaged. **Nothing about this
+build's latch, churn count, toggle state or voice behaviour is device-verified.**
+
+**Next.** Re-run the typed sequence with the phone left untouched on Aura, then the three spoken
+checks, recording the exact Vosk transcription for each.
+
+## Installed the timeout build; emergency stop proven by typing only — 2026-12-07
+
+**Installed.** The owner approved `4c2817db294bcda7bfd9b45282bc89cf54321693fdba146e40d9b1dac66a3f55`
+(the rebuild that superseded `ddd1909f…`, which does not exist on disk). The hash was verified
+before `adb install -r` on the CRT-NX1. Signature matches the installed app, `firstInstallTime`
+is unchanged (2026-10-30 01:25:43) and the database/prefs mtimes predate the install, so data
+survived; a copy of the SQLite files was taken to `.aura-backup-20261207/` first. Nothing was
+uninstalled, cleared, downgraded, and no model file was touched.
+
+**What the handset proved.** Typed `stop KULTURE aura` latched: reply "Stopped. Aura stays off
+until you clear the emergency stop in Settings.", log `Emergency stop is engaged; halting
+hands-free listening`. The latch survived `am force-stop` + reopen. A typed question while
+latched got "Aura is stopped…" with no model/network activity. Settings → Behavior → Clear
+emergency stop was the only route that cleared it, and listening resumed afterwards.
+
+**What it did not prove.** No spoken test: no human voice was available to the session, so no
+Vosk transcript exists for this build and the "stop culture aura" spelling on the handset is
+still unverified (the mic itself is live — Vosk logged finalised room speech with
+`wakePhraseDetected=false`).
+
+**Open defect from the pass.** Latch engagement was followed by 8 wake-service start/halt cycles
+inside ~2 s (5 more after the force-stop/reopen). The latch held every time, but the hands-free
+toggle and header still read ON while stopped, so the `setWakeWord(false)` inside
+`EmergencyStopController.engage()` is not leaving the state that
+`MainActivity.checkWhetherWakeListenerCanResume()` reads — the app keeps asking for a listener
+that immediately refuses. Review before the next build. Separately, the typed question sent after the clear was answered locally ("4") but only after several minutes; the delay is unexplained.
+
+## Local text timeout raised to 240 s; voice caps unchanged — 2026-12-07
+
+**Decision.** A local (Ollama or LM Studio) **text** attempt may now take 240 s instead of 180 s,
+and the default request budget is 240 s instead of 120 s. Voice keeps its 30 s / 60 s caps
+(180 s for the measured `qwen3:4b` cold start), so a 7B on this CPU-only PC remains a text-only
+model; hands-free replies still belong on a smaller one.
+
+**Why raise it rather than only documenting it.** The measured cost is a cold load plus a slow
+CPU turn: WizardLM loaded in 30.7 s today (49 s earlier), and a Qwen 4B cold turn already took
+127 s. None of that is a hung server — the model keeps emitting tokens, so cutting it off is a
+failure rather than protection. 240 s covers the 176 s measured worst case with margin and still
+bounds a genuinely stuck server.
+
+**What the 120 s actually was.** This phone's saved budget is **533 s** — `request_timeout`
+decoded from `files/datastore/t1000_settings.preferences_pb` — so the app itself was not cutting
+WizardLM off at two minutes. The 120 s constant was in `LmStudioLiveServerTest`, and the
+app-side limit that binds a local model is the fallback ceiling (previously 180 s) used when a
+cloud backup is configured.
+
+**Code.** The rule is now one testable object, `data/remote/ProviderAttemptTimeoutPolicy.kt`
+(`LOCAL_TEXT_CEILING_SECONDS = 240`); `ProviderChatRouter.timeoutForAttempt` is a one-line
+delegate to it, and `T1000Settings.DEFAULT_REQUEST_TIMEOUT_SECONDS = 240` is the new default. A
+saved timeout is never overwritten, and the Settings slider still spans 10–600 s.
+`LmStudioLiveServerTest` now asks for the policy's own ceiling and allows a 12-minute harness,
+so it measures the app's real budget instead of a stale 120 s.
+
+**Verified.** `ProviderAttemptTimeoutPolicyTest`: 8 cases pass (local-text ceiling applies, the
+owner's shorter budget wins, hosted text falls back at 30 s, voice stays 30/60 s, Qwen 4B voice
+honours 120 s with a backup and 180 s local-only). One existing test, `ProviderChatRouterTest`,
+pinned the old 180 s text ceiling and failed on the change; it now asserts
+`ProviderAttemptTimeoutPolicy.LOCAL_TEXT_CEILING_SECONDS`. Full offline suite: **232 suites /
+1212 tests / 0 failures / 0 errors / 2 skipped** (the env-gated live tests). Live: the two-turn
+WizardLM conversation through Aura's own client passed in **53.7 s** with the model loaded. These show the budget is
+sufficient; they do not prove 240 s is the minimum, and nothing was run on the phone.
+
+**APK rebuilt after the change** (supersedes `ddd1909f…`): SHA-256
+`4c2817db294bcda7bfd9b45282bc89cf54321693fdba146e40d9b1dac66a3f55`, 106,683,960 bytes, same
+debug certificate as the installed app, `ProviderAttemptTimeoutPolicy` present in
+`classes5.dex`. Still not installed.
+
+## Tailscale restored and verified both ways; LM Studio bind corrected — 2026-12-07
+
+No phone setting was changed and no app data was touched: every adb command in this step
+was read-only (`dumpsys`, `settings get`, `curl`, `ping`). Nothing was reset, logged out,
+cleared or reinstalled.
+
+**Tailscale is up.** `tailscale status` reports `huawei 100.79.97.20` as
+`active; direct 192.168.8.17:58422` (LAN path, relay `jnb` unused), last seen
+2026-12-07T07:00Z, node key expiring 2027-05-21. On the phone `tun0` carries
+`100.79.97.20/32` and `dumpsys connectivity` shows `VPN CONNECTED VPN:com.tailscale.ipn`
+with a route to `100.119.117.56/32` through `tun0`. The tunnel came up during this session
+after the app was launched; the owner may also have tapped Connect, so no single cause is
+claimed. The `com.tailscale.ipn.CONNECT_VPN` broadcast still cannot be used by an assistant:
+the service answers "Requires permission not exported from uid 10344", and the Android VPN
+consent dialog is owner-only.
+
+**Reachability, measured after it came up:**
+
+| Direction | Check | Result |
+|---|---|---|
+| PC → phone | `ping 100.79.97.20` | 2/2, 0% loss, 8–151 ms |
+| PC → phone | `tailscale ping huawei` | pong, 6–10 ms, direct |
+| phone → PC | `ping 100.119.117.56` from adb | 2/2, 0% loss, 8–12 ms |
+| phone → PC | `curl http://100.119.117.56:11434/api/version` | HTTP 200, 16 ms |
+| phone → PC | `curl http://100.119.117.56:1234/v1/models` | HTTP 200, 25 ms |
+| phone → PC | `curl http://192.168.8.18:1234/v1/models` (Aura's saved URL) | HTTP 200 |
+
+**A mistake in the previous step, found and fixed here.** Restarting LM Studio headlessly
+with `lms server start --port 1234` binds **`127.0.0.1` only** by default, which silently
+made the phone unable to reach it on either the LAN or the tailnet (two `000` responses
+looked like a tunnel problem; they were not). It is now started as
+`lms server start --port 1234 --bind 0.0.0.0`, and the listener confirms
+`0.0.0.0:1234`; the loopback, LAN and tailnet URLs all return 200 from the PC and the phone.
+Consequence to keep in mind: the LM Studio API has **no authentication**, so that bind
+exposes it to the LAN and the tailnet (not to the internet — no port forwarding was added).
+Reverting is `lms server stop` then `lms server start --port 1234 --bind 127.0.0.1`, at the
+cost of the phone's local-AI path. Also note the rebind cleared the preloaded model:
+`lms status` reports `No Models Loaded`, so the next request pays the ~49 s cold load.
+
+**For after a reboot**, the handset needs either a manual tap (unlock → Tailscale →
+Connect → accept the Android "Connection request" VPN dialog) or Android's Always-on VPN
+for `com.tailscale.ipn` (Settings → Network & internet → VPN → Tailscale gear → Always-on
+VPN), which is a device setting change that needs the owner's approval. The node key
+expires 2027-05-21; a "Log in" prompt rather than a Connect button means re-authentication
+with `ferreiraeshawn8209-app@`, and "Reset"/"Log out" must not be used.
+
+## Independent watchdog, APK for approval, live-model limits — 2026-12-07
+
+No APK was installed, no model was downloaded, replaced or modified, and nothing was
+committed or pushed. Branch `feature/desktop-app`; the working tree keeps its earlier
+uncommitted work untouched.
+
+### Watchdog: implemented and unit tested, never run on hardware
+
+New files (all under `android/app/src/main/java/com/aura/ai/watchdog/`):
+`WatchdogPolicy.kt`, `AuraHeartbeat.kt`, `AuraWatchdog.kt`; new test
+`android/app/src/test/java/com/aura/ai/watchdog/WatchdogPolicyTest.kt`.
+
+- **What it monitors.** One thing: whether the hands-free service is still proving life
+  on its own main thread. `WakeWordService` posts `watchdog.beat(listening = …)` every
+  15 s from the main `Handler`, not from a coroutine. A blocked main thread stops the
+  beat, which is the freeze worth catching; a slow model keeps the beat going because
+  inference runs on a background dispatcher.
+- **How it detects a freeze.** `WatchdogPolicy.shouldHalt` is pure arithmetic over
+  `SystemClock.elapsedRealtime()`: it fires only when the service last said it was
+  listening, has beaten at least once, no recovery is already in flight, and 60 s have
+  passed since the last beat (four missed 15 s beats). A service that is idle,
+  stopped, latched by `STOP KULTURE AURA`, or never started is never touched.
+- **What it can do.** Exactly two things: `context.stopService(WakeWordService)` and one
+  notification on the existing wake channel (`id 4211`, channel `IMPORTANCE_LOW`, so it
+  arrives quietly in the shade; the removed `.setPriority(PRIORITY_HIGH)` had no effect on
+  API 26+) saying the
+  microphone service stopped responding. It cannot start a service, cannot speak, cannot
+  start listening, cannot write files, cannot use the network, and holds no reference to
+  the orchestrator, the agent tools or the models.
+- **It cannot touch the emergency latch.** A grep for `EmergencyStop` across the three
+  watchdog files returns nothing; the watchdog has no path to `EmergencyStopController`,
+  so it can neither clear nor weaken the owner's stop, and it cannot resume listening
+  while one is engaged (it only ever stops things).
+- **Threading and lifecycle.** It owns a `HandlerThread("aura-watchdog")` with its own
+  `Handler` and its own 15 s tick. `start()` is `@Synchronized` and returns early when a
+  thread already exists, so repeated service starts cannot create a second supervisor;
+  `stop()` is `@Synchronized`, clears a `@Volatile monitoring` flag (so a tick already in
+  flight does nothing), `quitSafely()`s the thread and forgets it. The tick holds its own
+  `Handler` rather than reading a field, so a leftover tick can only reschedule on the
+  thread that posted it - which has quit - and can never seed a second chain on a new
+  supervisor. Halting is only recorded (`beginRecovery`, notification) after `stopService`
+  was actually issued; a thrown stop leaves the episode open so the next tick retries. The service calls
+  `start()` in `onCreate` after the foreground notification succeeds, and in `onDestroy`
+  sends a final `beat(listening = false)` then `stop()`. Recovery and failure paths log at
+  `Log.e` (`"Hands-free service stopped beating while listening; halting it"`, plus
+  failures of `stopService` and of the notification).
+- **Fresh-eyes review, 2026-12-07.** Found and fixed one real lifecycle defect: the tick
+  rescheduled through a mutable `handler` field, so `onDestroy` -> `start()` could leave a
+  tick from the old thread re-arming on the new handler, producing two self-perpetuating
+  check chains. Also cut the unused `thresholdMs` test seam from `shouldHalt`, the unused
+  `nowMs` parameter from `check()`, and the `handler` field itself; `justInsideTheThreshold`
+  previously passed `lastBeatMs = 0`, so it only retested the never-beat case - it now tests
+  a real one-millisecond window. Confirmed recovery cannot restart listening: the watchdog
+  can only `stopService` and notify, and both restart paths (`MainActivity` resume and the
+  service's own `onCreate`) require `wakeWordEnabled`, which the stop latch clears, and the
+  service re-reads `emergencyStopEngaged` and stops itself. No `AuraWatchdog`/`AuraHeartbeat`
+  reference to `EmergencyStopController` exists. Only 6 policy tests remain, all meaningful.
+  Focused check after the change: `testDebugUnitTest --tests …WatchdogPolicyTest`, BUILD
+  SUCCESSFUL, 6 tests / 0 failures. The APK on disk (`4c2817db…`) was **not** rebuilt and
+  therefore predates this watchdog change; rebuild before any install.
+- **Tests: 6, all passing** — `aFreshBeatIsHealthy`, `aSilentListeningServiceIsHaltedAtTheThreshold`,
+  `justInsideTheThresholdIsLeftAlone`, `aServiceThatIsNotListeningIsNeverHalted`,
+  `aServiceThatNeverBeatIsNotTreatedAsFrozen`, `oneEpisodeProducesOneHalt`.
+- **Limitations on Android, stated plainly.** It lives in the same process and the same
+  UID as the service it supervises. It survives a wedged main thread, a wedged
+  orchestrator and a runaway reply, but it does **not** survive a process kill, a
+  force-stop, or the OS reclaiming the app: there is no `AlarmManager`/`WorkManager`
+  backstop yet, and no watchdog of the watchdog. It also cannot intervene in Doze beyond
+  what stopping the service achieves. A genuinely external supervisor needs a second app,
+  an ADB/PC agent or a system-level service, none of which is implemented.
+
+### Build offered for the device pass (not installed)
+
+- Path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Package `com.aura.ai.debug`, `versionName 1.0.0`, `versionCode 1`, minSdk 26,
+  targetSdk 36, compileSdk 37, debug variant.
+- SHA-256 `ddd1909f65f1c52361ea3ed0adef472b8cbe5dfd4efd845276a3270ab91e5bc6`,
+  106,683,960 bytes, built 2026-12-07 09:21.
+- Signer `CN=Android Debug`, certificate SHA-256
+  `59df53c4026967ee86f6313a0ae8aa1ce4f4fbd9c025cd808e41d3eaf7da3a3b` — read from the
+  installed `base.apk` as well, so it is the same key and `adb install -r` updates in
+  place without uninstalling or clearing data.
+- Contents checked inside the artifact, not inferred from the tree:
+  `haltForEmergencyStop` is in `classes12.dex` and the `aura-watchdog` thread name in
+  `classes6.dex`.
+
+### Local AI: what actually answered, and what hit a wall
+
+- **LM Studio was down when the live checks started.** Port 1234 had no listener and no
+  process; the earlier session's `:1234` listener had gone. It was restarted headlessly
+  from its own CLI (`~/.lmstudio/bin/lms.exe server start --port 1234`); `/v1/models`
+  then returned 200 with `wizardlm-7b-uncensored`, `qwen3-8b-jailbroken`,
+  `qwen/qwen3.6-27b`, `qwen/qwen3.5-2b`, `qwen/qwen3.5-9b` and
+  `text-embedding-nomic-embed-text-v1.5`. Port 1235 is still unused, and this PC has six
+  models on disk before and after; nothing was downloaded or replaced.
+- **The phone's saved endpoint did not need changing.** The saved value read from
+  `files/datastore/t1000_settings.preferences_pb` is already
+  `http://192.168.8.18:1234/v1`, and the handset reached it directly (`curl` from the
+  phone returned HTTP 200). The earlier note about a saved `:1235` endpoint described a
+  different install or an older state, not this phone.
+- **WizardLM answers through Aura's own client path, but not inside its timeout.**
+  `LmStudioLiveServerTest` with `AURA_LMSTUDIO_MODEL=wizardlm-7b-uncensored` streamed
+  eight partial deltas (`0`, `0`, `:`, …) and then Aura's own
+  `Error(Timeout(seconds=120, service=LM Studio, endpoint=http://127.0.0.1:1234/v1))`.
+  The same request, made directly against `/v1/chat/completions` with a 900 s client
+  budget, completed normally: reply `00:00:00, I am ready to assist you.`, 37 prompt and
+  16 completion tokens, `finish_reason: length`. So the format, the model identifier, the
+  endpoint and the network are all correct; the binding constraint is the **120 s
+  per-request cap on CPU-only inference**. LM Studio's own log reports
+  `no usable GPU found` / `llama.cpp was compiled without support for GPU offload`, and a
+  cold 7B load took 49 s before generation began. The hands-free path uses shorter caps
+  than 120 s, so a 7B turn on this PC cannot complete by voice either.
+- **Qwen through Aura's client.** `qwen3:1.7b` via `OllamaLiveServerTest`
+  (`AURA_OLLAMA_LIVE=http://127.0.0.1:11434`) passed its discovery and two-turn checks in
+  the same run in which the LM Studio test failed. `qwen3:4b-q4_K_M` was not exercised;
+  a re-run of the LM Studio test with its default `qwen/qwen3.5-2b` also failed in that
+  window and the cause was not diagnosed before the run ended.
+
+### Regression
+
+- Full `:app:testDebugUnitTest`, offline, single worker: BUILD SUCCESSFUL,
+  **231 suites / 1204 tests / 0 failures / 0 errors / 2 skipped**. The two skips are the
+  env-gated live-server tests (`LmStudioLiveServerTest`, `OllamaLiveServerTest`), which
+  are exercised separately as above and are not part of the offline total.
+- Focused watchdog run: `WatchdogPolicyTest` + `EmergencyStopPhraseTest`, 2 suites /
+  11 tests / 0 failures.
+
+### Still open after this phase
+
+- **No installation and no hardware test.** The device pass for `STOP KULTURE AURA`
+  (quiet standby, active listening, while speaking, typed, after force-stop, latch
+  persistence, Settings-only clear, and the Vosk transcript for each spoken attempt) is
+  waiting on approval of the APK above. The handset was asleep for every adb check.
+- **Tailscale is still inactive.** `com.tailscale.ipn` is installed, `MainActivity`
+  resolves, but no VPN tunnel exists and the node stays `offline, last seen 12d ago`.
+  Launching the app and broadcasting `com.tailscale.ipn.CONNECT_VPN` did not bring it up
+  (the service rejects the broadcast: "Requires permission not exported from uid 10344"),
+  and the screen is asleep, so the owner must unlock the phone and tap Connect.
+- **The 120 s cap versus CPU-only 7B is a product decision**, not a bug: raise the local
+  text/voice caps, keep WizardLM for text only, or prefer a smaller model for voice.
+- **The watchdog needs its own device test** (freeze the main thread, expect one halt and
+  one notification) and a process-death backstop if it is to be called independent.
+
+## Review of the standby stop: guard order, one halt path, smaller tests — 2026-12-06
+
+A second pass over the quiet-standby change found the guard one route too low and two test cases
+asserting things the pipeline does not do. The latch and the matcher are unchanged.
+
+- **The guard sat below the wake-acknowledgement route, not above it.** `onResult` returned from the
+  acknowledgement branch before reaching the phrase check, so during "Standing by. Go ahead." the
+  phrase only stopped Aura indirectly: it became a `pendingWakeAcknowledgementCommandPrefix`, and the
+  stop then depended on that job's `finally` starting a capture and on the prefix surviving
+  `HandsFreeTranscriptMerger`. That is the pattern the direct latch exists to remove. The order is now
+  echo filters → latch → acknowledgement → backchannel/barge-in/session. The latch stays below the two
+  echo filters on purpose, so Aura's own speech can never stop it by reading the phrase back.
+- **One halt routine.** `haltForEmergencyStop()` (log, `engage()`, `stopForEmergencyStop()`) is shared
+  by the listener and `handleCommand`; the two copies could have drifted apart, which is the failure a
+  "single path" claim is supposed to rule out.
+- **A wake-prefixed phrase is not a near miss.** `WakePhraseSession` strips "yo yo yo" and
+  `handleCommand` matches the remainder, so "yo yo yo stop culture aura" **does** stop Aura. The old
+  test listed it among utterances that must not stop, which was true of the raw matcher and wrong
+  about the app; the case is gone and the checklist is corrected.
+- **Tests: 7 → 5 functions, 33 → 15 cases, no rule lost.** Dropped `writtenTextKeepsTheOwnersSpellingOnly`
+  (both assertions already sit in the exact-match and written-reject lists) and
+  `theOwnerSpellingIsRecordedWithAK` (asserted `PHRASE` against its own literal; the exact-match test
+  already pins the K). Merged the old written-misspelling and typed-C tests into
+  `writtenTextRejectsTheRecogniserSpellingAndFragments`, and cut duplicate normalisation variants,
+  `""` beside `"   "`, three of four longer sentences and the prefixed spoken forms. Kept: exact
+  match, the K-only written rule, one word before and one after, the recogniser spelling (C and K),
+  and one plausible wrong middle word ("stop colour aura").
+
+**Verification (automated only).** Focused `:app:testDebugUnitTest` over `EmergencyStopPhraseTest`,
+`EmergencyStopControllerTest`, `AgentOrchestratorEmergencyStopTest` and `com.aura.ai.voice.wake.*` →
+BUILD SUCCESSFUL in 5m59s, `EXIT=0`, **10 suites / 81 tests / 0 failures / 0 errors / 0 skipped**
+(`/tmp/aura_guard_review_test.log`, counts from the result XMLs); `:app:compileDebugKotlin` passed
+with the reordered listener. No APK was built or installed: the new order, and the stop inside the
+acknowledgement window, still need the device pass in `NEXT_STEPS.md` item 1.
+
+## Quiet-standby `STOP KULTURE AURA`, with no wake phrase — 2026-12-06
+
+The stop only fired once a command was already being handled. `handleCommand` checked the phrase, but
+quiet standby never reaches `handleCommand`, because the Vosk listener discards every final
+transcript that does not contain the wake phrase. On the phone's default mode — hands-free standby —
+saying "stop kulture aura" therefore did nothing. That hole is closed here.
+
+- **`WakeWordService.WakeListener.onResult`** now checks the phrase after the two echo filters and
+  **before** the acknowledgement, backchannel, barge-in and session routes. Quiet standby, an open
+  command window and a live reply all halt through one path: latch, then `stopForEmergencyStop()`
+  (cancel command/capture/acknowledgement jobs, stop the recogniser and speech, INACTIVE, self-stop).
+  Vosk ranks alternatives, so every alternative is tested, not only the first transcript.
+- **A recogniser cannot spell the owner's coined word.** The bundled `vosk-model-small-en-us-0.15`
+  graph contains `culture` (38 occurrences) and `aura` (20) but **zero** occurrences of `kulture`
+  (checked with `grep -a -r -i -c` over the whole model directory: no file contains it), so standby
+  recognition can only ever emit
+  "stop culture aura" for the spoken phrase. `matchesSpoken` accepts that one spelling for the coined
+  middle word and nothing else: no extra words, no fragments, no "stop culture aura now", no
+  "please stop culture aura". A wake-prefixed "yo yo yo stop culture aura" is a real stop, not a near
+  miss: the session strips the wake words and the command path matches the remainder. No model was
+  downloaded, modified or replaced; the tolerance lives in the matcher.
+- **Written text stays strict.** `matches` — the `AgentOrchestrator` pre-model guard for typed and
+  chat-dictated text — still accepts only `KULTURE`, so a written request that merely mentions
+  "stop culture aura" reaches the model as an ordinary question. `handleCommand` (spoken platform
+  capture) now uses `matchesSpoken` like the standby listener, so the spoken stop behaves the same in
+  every voice state.
+- **Decision (reviewed the same day): the spoken tolerance stays.** `kulture` is absent from every file
+  of the bundled model (`graph/Gr.fst` included), so an exact-only spoken match could never fire on the
+  shipped model and the hole this section closes would reopen. A safety stop that cannot fire is worse
+  than one that fires on a three-word coined sequence — especially as a false stop is recoverable in
+  Settings while a missed stop is not. Protection stays structural rather than lexical: `matchesSpoken`
+  still demands whole-utterance equality after normalising case, punctuation and spacing, so no extra
+  words, no fragments and no ordinary sentence triggers it. The cost is exactly one newly accepted
+  string: a bare spoken "stop culture aura" now stops Aura, where the audit section below used to list
+  it as harmless — that line described the written matcher and is corrected there. Reversing the
+  decision is one line: `SPOKEN_PHRASES` back to `setOf(NORMALIZED_PHRASE)`.
+- Tests added: `theOfflineRecogniserSpellingOfTheCoinedWordStillStopsAura`,
+  `aRecognisedNearMissOrLongerSentenceStillDoesNotStopAura`, `writtenTextKeepsTheOwnersSpellingOnly`.
+
+**Verification (automated only).** Focused Gradle run — `EmergencyStopPhraseTest`,
+`EmergencyStopControllerTest`, `AgentOrchestratorEmergencyStopTest` and `com.aura.ai.voice.wake.*` —
+BUILD SUCCESSFUL in 9m39s: **10 suites / 83 tests / 0 failures / 0 errors / 0 skipped**, counted from
+the result XMLs. This proves the matcher and the surrounding wake policies, not the listener wiring;
+no APK was built or installed and no microphone was opened on the phone. The standby stop is
+therefore **not** device-verified, and the exact spelling the handset's Vosk prints for "kulture"
+still needs one live check.
+
+Re-run after the decision and the test rename (`writtenMisspellingsAndPartialPhrasesDoNotStopAura`):
+the three emergency-stop classes — **3 suites / 14 tests / 0 failures / 0 errors / 0 skipped**,
+BUILD SUCCESSFUL, `EXIT=0` (`/tmp/aura_decision_test.log`, counts from the result XMLs). No source
+file other than the test's method name changed, so the matcher's behaviour is the one already tested.
+
+## Complete technical audit, progress scorecard, and the `STOP KULTURE AURA` emergency stop — 2026-12-06
+
+Branch `feature/desktop-app`, HEAD `e790e09`, remote `origin` =
+`https://github.com/ferreiraeshawn8209-app/aura-ai.git`, 184 uncommitted entries before this session
+(96 modified, 88 untracked). The historical commit `36dad96` exists in this history ("Stop a Setup
+model pull when the screen is left…"). No branch was created and nothing was pushed.
+
+**What this session actually ran.** The full existing unit suite first, then the new emergency-stop
+tests. Live read-only checks of the PC services and the attached phone. No APK was installed, no
+model was pulled or deleted, no app data was touched, no ElevenLabs or cloud request was made (both
+would spend the owner's credits and one would expose a key).
+
+### Verified state, from the machine rather than the documents
+
+- **Device is attached again.** `adb devices` lists `CRT-NX1` (Honor, Android 15). `com.aura.ai.debug`
+  v1.0.0 is installed (`lastUpdateTime 2026-11-21`), so **the installed build predates this
+  session's work**; `WakeWordService` is currently running as a foreground microphone service.
+  **No `com.aura.ai` (release) and no separate T1000 package is installed** — the "two installations"
+  in the brief is one installation on this phone.
+- **Ollama on this PC is live** (`127.0.0.1:11434`) and lists exactly the required models:
+  `wizardlm-uncensored:7b-q4_k_m` (4,081,010,285 B), `qwen3:1.7b`, `qwen3:4b-q4_K_M`.
+- **LM Studio is live on port 1234, not 1235**: `GET /v1/models` returns `wizardlm-7b-uncensored`,
+  `qwen3-8b-jailbroken`, `qwen/qwen3.6-27b`, `qwen/qwen3.5-2b`, `qwen/qwen3.5-9b` and an embedding
+  model. Nothing listens on `:1235`, which is the owner's saved LM Studio endpoint
+  (`http://100.119.117.56:1235/v1`). **The LM Studio route is therefore broken by configuration, not
+  code** — `LmStudioRepository`, the endpoint policy and the fallback router are present and
+  unit-tested. Fixing it is a saved-settings change on the phone (owner action) or a deliberate
+  default change; neither was made here.
+- **Tailscale: PC online, phone offline.** `tailscale status` shows `beatk 100.119.117.56` and
+  `huawei 100.79.97.20 android offline, last seen 12d ago`. So the tailnet path the LM Studio
+  endpoint depends on cannot work right now, and phone→PC must currently be the LAN address.
+- **Qwen-by-default is already fixed in the working tree.** `PreferredLocalModel.TAG` is
+  `wizardlm-uncensored:7b-q4_k_m`, `SettingsRepository.DEFAULT_OLLAMA_MODEL` uses it, and
+  `OllamaModelSelectionPolicy.resolve` prefers it when nothing was saved while still honouring an
+  explicit saved choice (including the short alias `qwen3:4b` → `qwen3:4b-q4_K_M`). Covered by
+  `T1000SettingsDefaultsTest`, `OllamaSettingsDiscoveryPolicyTest`, `ChatViewModelTest`.
+- **No watchdog exists.** A case-insensitive search for `watchdog` across Kotlin sources returns
+  nothing. There is no external process that can stop Aura if the app itself misbehaves.
+
+### Scorecard (verified against the tree and the machine, 2026-12-06)
+
+Statuses: COMPLETE / PARTIALLY COMPLETE / NEEDS TESTING / BROKEN / NOT STARTED. "Unit-tested" always
+means the JVM suite, never a device run.
+
+| # | Component | Status | Evidence | Outstanding work |
+|---|---|---|---|---|
+| 1 | Core Aura application | PARTIALLY COMPLETE | 325 main / 228 test Kotlin files, Compose single module, `com.aura.ai`, 1186 JVM tests pass | Installed APK is older than the tree; UI and voice acceptance unrun |
+| 2 | T1000 integration | PARTIALLY COMPLETE | T1000 naming, persona and tools live inside the same app; no separate T1000 package on the phone | Decide whether T1000 is a label or a build; do not uninstall anything |
+| 3 | Android installation | COMPLETE (old build) / NEEDS TESTING (current tree) | `versionName 1.0.0`, installed 2026-11-21, foreground mic service running | Owner approval for the exact APK before installing today's build |
+| 4 | PC integration | PARTIALLY COMPLETE | `WindowsDesktopAgentClient`, pairing, port 3002, private-address policy; unit-tested | Live pairing not exercised this session |
+| 5 | LM Studio connection | BROKEN (config) | LM Studio serves `:1234`; saved endpoint is `:1235`; nothing on `:1235` | Point Aura at the port that is actually open (owner decision) |
+| 6 | WizardLM availability | COMPLETE | Ollama lists `wizardlm-uncensored:7b-q4_k_m`; LM Studio lists `wizardlm-7b-uncensored` | None |
+| 7 | Qwen model integration | COMPLETE | `qwen3:1.7b`, `qwen3:4b-q4_K_M` listed; alias + explicit selection policies tested | None |
+| 8 | Model selection and switching | COMPLETE (code) / NEEDS TESTING (device) | `AutomaticRoutePriorityPolicy` local-first; WizardLM preferred; explicit choice wins | One device run switching WizardLM → Qwen → back |
+| 9 | Local AI inference | NEEDS TESTING | Server and models verified live; last recorded phone completion was November | One phone-originated chat against WizardLM on the current build |
+| 10 | Cloud AI fallback | PARTIALLY COMPLETE | `ProviderChatRouter`, fallback policy, cooldown, hosted-cost warning, discard-partial; unit-tested | Live key check and a forced-failure run; never print keys |
+| 11 | Voice recognition | PARTIALLY COMPLETE | On-device → platform → Vosk fallback, language resolution, timeout policy; unit-tested | Microphone run on the phone |
+| 12 | Speech generation | PARTIALLY COMPLETE | `Speaker` native TTS + ElevenLabs, streaming segmenter, queueing | Audible check on the phone |
+| 13 | ElevenLabs integration | PARTIALLY COMPLETE | Service, voice design, selection policies; mocked-HTTP tests | One live synthesis (costs credits — needs owner go-ahead) |
+| 14 | Wake phrase detection | COMPLETE (code) / NEEDS TESTING (device) | `WakePhraseMatcher` "yo, yo, yo" incl. splits and variants; many tests; service running now | Say the phrase on the phone |
+| 15 | Continuous listening | PARTIALLY COMPLETE | Foreground service, wake lock, conversation session, idle/sleep commands | Screen-off behaviour unverified |
+| 16 | Conversation interruption | PARTIALLY COMPLETE | Barge-in policy, echo matcher, AEC, backchannel filter; unit-tested | Latency and false-trigger rate unmeasured |
+| 17 | Spoken acknowledgement | COMPLETE (code) | "I'll be back" before actions (`acknowledgeBeforeAction`); wake ack "Standing by. Go ahead." | Audible check |
+| 18 | Short-term memory | PARTIALLY COMPLETE | `messages` table; history truncated to 8 turns (text) / 4 (voice), never summarised | Summarisation for long conversations |
+| 19 | Long-term memory | PARTIALLY COMPLETE | Room `memory` table with category/importance; writes only via explicit teaching or the `remember` tool | Dedupe, expiry, temporary vs durable split |
+| 20 | Memory retrieval | PARTIALLY COMPLETE | `getRelevantMemories` orders by importance; `recall` is `LIKE` + importance | Relevance-ranked recall |
+| 21 | Memory persistence | PARTIALLY COMPLETE | Room schema v12 with migrations; survives restarts by construction | A restart test on the phone with a taught fact |
+| 22 | Reasoning and planning | PARTIALLY COMPLETE | UNDERSTAND → PLAN → EXECUTE → VERIFY → LEARN, verifier, retries, tool registry | Live multi-step task run |
+| 23 | Initiative and task management | PARTIALLY COMPLETE | Autonomous objectives/missions DAOs, WorkManager research | No conversational initiative; live autonomy unverified |
+| 24 | Tailscale connectivity | BROKEN (currently) | PC node online; Android node offline 12 days; code accepts 100.64/10 | Bring the phone onto the tailnet, or use the LAN |
+| 25 | Background operation | PARTIALLY COMPLETE | Foreground mic service verified running; Hilt worker factory | Doze/battery behaviour unverified |
+| 26 | Startup and recovery | PARTIALLY COMPLETE | Boot receiver posts a resume notification (Android forbids mic start at boot); retry/backoff policies | Restart acceptance |
+| 27 | External watchdog | NOT STARTED | No watchdog symbol anywhere | Out-of-app supervisor, owner-approved |
+| 28 | Emergency shutdown | PARTIALLY COMPLETE (new, this session) | `EmergencyStopPhrase` + `EmergencyStopController` + orchestrator/service/boot interception + Settings clear; unit tests below | Device test, and an external watchdog for a frozen app |
+| 29 | Privacy and permissions | PARTIALLY COMPLETE | 14 permissions incl. `CALL_PHONE`, `SEND_SMS`, `READ_CONTACTS`, `CAMERA`, `QUERY_ALL_PACKAGES`; keys in encrypted storage | Permission review against actual use |
+| 30 | Error handling | PARTIALLY COMPLETE | Provider fallback, cooldown, timeout policy, honest failure text | Failure-injection run |
+| 31 | Full end-to-end testing | NOT STARTED | No E2E harness; this session's device checks were read-only `dumpsys` | Scripted end-to-end pass on the phone |
+
+**Tally across the 31 areas: 3 COMPLETE, 23 PARTIALLY COMPLETE, 1 NEEDS TESTING, 2 BROKEN,
+2 NOT STARTED** (areas split in the table were counted at their lower status).
+
+**Completion estimate, with the weighting stated so it can be argued with:** COMPLETE = 1,
+NEEDS TESTING = 0.6, PARTIALLY = 0.5, BROKEN = 0.15, NOT STARTED = 0 → (3 + 11.5 + 0.6 + 0.3) / 31 ≈
+**50 % implemented**. Verified end-to-end is much lower, roughly **15–20 %**: only the PC model
+availability, the installed build/foreground service and the unit suite have machine evidence behind
+them, while wake phrase, speech, interruption, memory across restart, tailnet and cloud fallback have
+no device run. The architecture and policy layer are genuinely in good shape and heavily unit-tested;
+two integration points (LM Studio port, tailnet phone) are broken outside the code.
+
+### Implemented this session: `STOP KULTURE AURA`
+
+The phrase previously did not exist anywhere in the repository. It is now a deterministic latch:
+
+- **`voice/EmergencyStopPhrase.kt`** — pure matcher. Exact whole-utterance match after normalising
+  case, punctuation and whitespace, so "stop kulture", "kulture aura" and "please stop kulture aura"
+  do **not** trigger it (accidental-activation protection). This statement covers written text only:
+  the quiet-standby work later added `matchesSpoken`, which also accepts the recogniser's spelling
+  "stop culture aura", because the bundled model cannot emit `kulture`. See the quiet-standby section
+  at the top of this file and its decision note.
+- **`voice/EmergencyStopController.kt`** — in-memory latch plus a persisted one
+  (`emergency_stop_engaged`), stops speech and turns hands-free off; `clear()` is the owner-only
+  recovery and has exactly one caller, the Settings button.
+- **`AgentOrchestrator.runInternal`** — the phrase is checked before memory teaching, local routers,
+  tools and any model call; while a latch is set, every request answers with the stop notice only.
+  Text and voice share this path, so neither can reason around it.
+- **`WakeWordService`** — checks the phrase at the top of `handleCommand` (before transcript merge),
+  observes the latch, and on a stop cancels the command/recognition/acknowledgement jobs, stops the
+  recogniser and speech, returns the state to INACTIVE and stops itself; startup refuses to listen
+  while the latch is set.
+- **`WakeWordBootReceiver`** — never offers to resume listening while the latch is set.
+- **Settings → Behavior** — says the phrase, shows when the stop is engaged, and offers
+  "Clear emergency stop".
+
+Tests: `EmergencyStopPhraseTest`, `EmergencyStopControllerTest`,
+`AgentOrchestratorEmergencyStopTest` (verifies the phrase is answered before any model/tool/router
+runs, that an engaged latch wins over the local clock router, and that Aura's own path never writes
+the latch back to false).
+
+### Results (actual, this session)
+
+- **Baseline before any change:** `:app:testDebugUnitTest` (whole suite, offline) → BUILD SUCCESSFUL
+  in 2m43s; **227 suites / 1186 tests / 0 failures / 0 errors / 2 skipped**, counts read from the
+  result XMLs. The two skips are the opt-in live Ollama/LM Studio server tests. The README's
+  "667 tests / 159 reports" is stale.
+- **Emergency stop:** `--tests "com.aura.ai.voice.EmergencyStop*" --tests
+  "com.aura.ai.agent.AgentOrchestratorEmergencyStopTest"` → BUILD SUCCESSFUL in 3m48s;
+  **11 tests / 0 failures / 0 errors** (4 phrase, 4 controller, 3 orchestrator).
+- **Full regression after the change:** whole suite re-run → BUILD SUCCESSFUL in 2m07s;
+  **230 suites / 1197 tests / 0 failures / 0 errors / 2 skipped** (the same two live-server skips).
+  Against the 227 / 1186 baseline that is exactly +3 suites and +11 tests, with nothing else
+  changed. An earlier attempt reported `java.io.EOFException` with a dead test worker: a Gradle
+  worker left over from the runner restart was still running, not a test failure. Daemons were
+  stopped, stale results removed, and the clean re-run above is the number to trust.
+- **Live, read-only machine checks only:** Ollama tags and model sizes, LM Studio `/v1/models`,
+  listening ports, `tailscale status`, `adb devices`, `dumpsys package com.aura.ai.debug`,
+  `dumpsys activity services com.aura.ai.debug`.
+
+### Defects the tests caught (fixed, not worked around)
+
+- `EmergencyStopPhrase` computed `NORMALIZED_PHRASE` before the regexes it uses, so every emergency
+  test failed with `ExceptionInInitializerError`. The object's declarations are now ordered correctly.
+  This was a real crash in the shipped path, not a test artefact.
+- `setEmergencyStopEngaged` was expression-bodied and therefore returned `Preferences` instead of
+  `Unit`, which made the test stubs fail to compile; it is now a `Unit` block body.
+- `android.util.Log` is not mocked in this project's JVM tests, so `EmergencyStopController` is now
+  free of Android logging. Trade-off recorded: only the voice path writes an engagement log line; the
+  text path's engagement is recorded by the persisted latch and by the answer itself.
+
+### Not verified
+
+- **No device test of the phrase.** The installed APK is the 2026-11-21 build, so today's code is not
+  on the phone, and installing it needs the owner's approval for that exact APK. "Reliable shutdown"
+  is therefore **not** claimed: the interceptor, latch, refusal and recovery paths are unit-tested
+  only.
+- No external watchdog exists, so a *frozen* Aura (as opposed to an Aura that reasons badly) can still
+  only be stopped by Android, not by this code.
+
+### Blockers
+
+1. Installing this build needs owner approval of the exact APK (project rule).
+2. The saved LM Studio endpoint (`:1235`) has nothing behind it; LM Studio is listening on `:1234`.
+3. The Android tailnet node is offline (12 days), so the tailnet path cannot work until the phone is
+   signed in.
+4. No external watchdog and no end-to-end harness.
+
+### Remaining work, in priority order
+
+1. Owner-approved install of this build, then the device acceptance list: say the phrase → listening
+   stops → text and voice both refuse → restart keeps the stop → Settings clears it.
+2. Point the saved LM Studio settings at the live port (or confirm the intended one) and run one
+   conversation through WizardLM, then switch to each Qwen model and back.
+3. Cloud fallback with a real key: force a local failure, confirm exactly one reply, no duplicates and
+   the provider named in the footer.
+4. ElevenLabs live synthesis — spends the owner's credits, so it needs explicit approval first.
+5. Memory: relevance-ranked recall, dedupe, in-place correction, temporary vs durable, summarised
+   long history.
+6. Conversational regime: neutral base identity plus an owner persona block and a reply-length band,
+   replacing the hardcoded identity prose.
+7. External watchdog, and a decision on autostart after reboot (Android currently requires one tap).
+8. A scripted end-to-end device pass covering the twelve checklist scenarios in `VOICE_TESTS.md`.
+
+**Exact next action:** ask the owner to approve installing this exact debug APK, then run item 1.
+## Review of the voice change: two timers collapsed into one, and two turn-taking extras that fought the goal — 2026-12-06
+
+Fresh-eyes review of the uncommitted cue silencer, end-of-turn timing and backchannel policy. Found
+three defects and cut the scaffolding that was not doing work. No behaviour was claimed as verified
+on a device; this is offline reasoning plus unit tests.
+
+**Defects found.**
+
+1. **The mute never survived the closing tone.** `silenceForRecognition()` armed a 2.5 s restore,
+   and `awaitClose` armed a second 600 ms grace. In any turn longer than ~1.9 s the first timer
+   fired while the recognizer was still listening, so the grace path was already a no-op when
+   recognition ended — the "keep the stop tone silent" comment described something the code did not
+   do. Collapsed to **one** timer (`SILENCE_WINDOW_MS = 2000`) that runs from the moment muting
+   starts, and `restoreNow()` on every exit path (Vosk handover, `awaitClose`). The window is now a
+   real bound rather than a race, and the honest scope is the start chime, which is the one that was
+   diagnosed.
+2. **The turn-taking extras were ordered backwards.** `EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS`
+   was set to 3200 ms against 1400 ms for `..._COMPLETE_...`. "Possibly complete" is the *shorter*
+   threshold in the platform's model — it can finalize a turn early — so 3200 ms could never take
+   effect and the tuned behaviour was just 1400 ms. Sending 2500 ms for complete silence only is now
+   the whole policy.
+3. **The minimum utterance could swallow a real answer.** `EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS = 1500`
+   discards utterances shorter than itself, i.e. exactly a fast "yes", "no" or "stop" — the answers
+   a companion asks for most. Its stated benefit (a cough is not a command) is already covered by
+   the echo filter and by empty-transcript handling. Removed.
+
+**Cut as not earning its place.** `VoiceCueAudioPolicy.shouldSilence()` (a pure negation, called
+once), `CUES_ENABLED_BY_DEFAULT` (a constant for `false` that also dragged a voice import into
+`SettingsRepository`), `STOP_TONE_GRACE_MS` and `restoreSoon(delayMs)`, `SpeechTurnTakingPolicy.EndOfTurn`
+plus `endOfTurn()` (a data class that existed only for tests, used by no production caller), the
+`"k"` token in the backchannel word list (not a speech token), three `PHRASES` entries already
+implied by the all-words rule ("oh ok", "oh okay", "mm hmm") and a redundant `word.length >= 1`
+check.
+
+**Can muting strand the phone's volume?** Within the process, no: every recognition exit path calls
+`restoreNow()`, and the single 2 s timer restores even if the flow is abandoned, the recognizer
+stalls or every callback is lost; a failed `postDelayed` restores synchronously instead. If the
+volume was already 0 the stream is not touched, so nothing is ever restored to zero, and a level the
+user changed while muted wins over the saved one. `STREAM_ALARM` is untouched, so alarms still ring;
+notification and key sounds are muted for at most 2 s. **Residual risk, stated rather than fixed:**
+process death inside the 2 s window leaves `STREAM_SYSTEM` at 0 with no persisted record, and the
+hardware volume keys act on the media stream, so recovery is Settings → Sound. Persisting a
+pre-mute record to recover on next start was rejected as disproportionate to a 2 s window.
+
+**Verification.** `:app:testDebugUnitTest --tests "com.aura.ai.voice.*" --offline` →
+BUILD SUCCESSFUL in 10m 18s, EXIT=0; **49 suites / 263 tests / 0 failures / 0 errors / 0 skipped**
+(counts read from `android/app/build/test-results/testDebugUnitTest/*.xml`, `voice-cue-review-tests.log`).
+`SpeechTurnTakingPolicyTest` 5 (was 4), `VoiceBackchannelPolicyTest` 6 (was 5),
+`VoiceCueAudioPolicyTest` 4 (the opt-in tautology replaced by a bound on the mute window),
+`WakeWordBargeInPolicyTest` 11 / 14 unchanged.
+
+**Still not verified — no device.** Whether the mute is audible or not, whether the phone's
+recognizer honours a 2500 ms complete-silence extra, and every barge-in rate remain unmeasured;
+nothing was installed and no microphone ran.
+
+**Files.** Modified: `voice/VoiceCueAudioPolicy.kt`, `voice/RecognitionCueSilencer.kt`,
+`voice/SpeechTurnTakingPolicy.kt`, `voice/VoiceBackchannelPolicy.kt`, `voice/SpeechToText.kt`,
+`data/settings/SettingsRepository.kt`, `test/.../voice/VoiceCueAudioPolicyTest.kt`,
+`test/.../voice/SpeechTurnTakingPolicyTest.kt`, `test/.../voice/VoiceBackchannelPolicyTest.kt`,
+`VOICE_TESTS.md`.
+
+## Audit: Aura's conversation, memory and personality layers — and the emergency phrase is absent — 2026-12-06
+
+**No code changed. This task was inspection only**, and no test run is claimed for it. Branch
+`feature/desktop-app`, HEAD `e790e09`, 184 uncommitted entries (the pre-existing dirty tree plus
+this session's voice work) left intact. The only file written here is this handover.
+
+**Conversation.** Ordinary chat has one path: `AgentOrchestrator.isOrdinaryConversation` →
+`AgentPrompts.quickReply` (text) / `voiceQuickReply` (voice), one streamed model call. Everything
+else takes the five-phase planner (understand → plan → execute → verify → learn), which is why a
+casual sentence is sometimes answered by a task agent: routing is a keyword regex
+(`AgentOrchestrator.kt:615-633`), so "my friend calls me every day" or "what's the latest on that"
+leaves the chat shortcut. History is thin and truncated, never summarised: text keeps 12 turns in
+the ViewModel then sends `takeLast(8)` at 800 chars each; voice keeps 4 turns and sends
+`takeLast(4)` at 400 chars. Replies are capped at `maxOutputTokens = 80` in voice and `128` in text
+with `numCtx` 2048/4096, so a spoken answer is structurally about two sentences.
+
+**Identity is hardcoded.** `AgentPrompts.identity()` (lines 14-28) fixes the "personality" in prose:
+"capable, concise, and honest", military wording ("Affirmative", "Copy that", "Standing by", NATO
+alphabet), the "I'll be back" acknowledgement, and an occasional "Hasta la vista, baby" sign-off.
+This is exactly the fully-developed personality the owner's brief says not to hardcode, and it
+works against a warm everyday companion. There is no tone, humour, interest or preference state
+anywhere: searching the main source for personality/journal/reflection returns nothing.
+
+**Memory.** Room table `memory` (type, content, importance 1-10, timestamps, metadata JSON), DAO,
+repository, a Memory screen, and `MemoryRepositoryTest`/`ConversationMemoryTest`. Writes happen
+only from an explicit "remember that …" (`MemoryTeachingCommand`) or the agent-initiated `remember`
+tool. Reads for ordinary conversation are `getRelevantMemories(4|8)` →
+`ORDER BY importance DESC, updatedTimestamp DESC` — **not relevance**, so once more than eight
+memories exist the answer to "what music do I like?" can miss the row that matters entirely. Only
+the planner path uses `recall(request)` (`LIKE %query%`). There is no dedupe (`remember()` always
+inserts, so teaching the same fact twice stores it twice), no access tracking
+(`accessCount` is hardcoded to 1), no expiry (`deleteMemoriesOlderThan` is never called), and no
+in-conversation correction: `updateMemory` is reachable only from the Memory screen, so "actually
+it's X" leaves the old and new fact to be injected together. Temporary and long-term information
+share one table with no rule separating them.
+
+**Voice.** Unchanged here: Vosk standby → platform command capture, streamed tokens → segmenter →
+queued TTS, barge-in with echo matching and AEC, ElevenLabs and native TTS preserved. The chime,
+turn-taking and backchannel work is uncommitted in this tree.
+
+**Initiative and reflection.** None in conversation: Aura answers, it does not volunteer. The
+`autonomy`/`SelfDevelopmentLedger` machinery is task-oriented and does not feed conversation.
+
+**Emergency shutdown — not implemented.** A repo-wide case-insensitive search for the exact phrase
+`STOP KULTURE AURA` returns zero matches (every "Kulture" hit is BeatKulture). There is no kill
+switch, no pre-LLM phrase interceptor, and no panic handler; `Speaker.shutdown()` and
+`SpeechRecognizer` teardown are the only "shutdown" symbols. **Do not describe the mechanism as
+operational.** The phrase currently reaches the model like any other sentence.
+
+**Recommended first improvement: implement `STOP KULTURE AURA` as an owner-controlled interceptor.**
+It is the only stated requirement that does not exist at all, it is small (a pure matcher plus two
+call sites — the text send path and the Vosk/wake final-result path, ahead of `MemoryTeachingCommand`
+and the model router), it needs no schema change, and it can be proven offline with unit tests plus
+a fake voice host. `T1000_SCHEMA_VERSION` is 12 and `T1000_MIGRATIONS` lives in
+`di/DatabaseModule.kt`, so a later journal table follows the existing `Migration(12, 13)` pattern.
+
+**Then, in order:** (1) conversational regime — replace the fixed identity prose with a neutral base
+plus an owner-editable persona block and a reply-length band, which also creates the slot the
+learned personality later fills; (2) memory recall by relevance with dedupe and in-conversation
+correction; (3) the developmental journal on schema 13; (4) history summarisation for long
+conversations; (5) conversational initiative, gated so no external action runs without permission.
+
+## Hands-free conversation is now silent, patient, and interruptible by a person rather than a chime — 2026-12-06
+
+Diagnosis came first. No Aura code produces a tone: `ToneGenerator`, `SoundPool`, `RingtoneManager`,
+`MediaActionSound` and `R.raw` are unused, and the foreground notification is `.setSilent(true)`.
+The beep came from Android itself. Wake standby (Vosk + `AudioRecord`) is silent, but every
+hands-free turn hands command capture to `SpeechToText.listen()` → `SpeechRecognizer`, and the
+platform speech service plays a short start/stop chime on the system stream (the media stream on
+newer versions). Aura therefore chimed once per conversational turn — precisely where a natural
+conversation needs no prompt at all.
+
+**Change.**
+
+- **Cue suppression.** `RecognitionCueSilencer` mutes `STREAM_SYSTEM`, plus `STREAM_MUSIC` only
+  when nothing is playing, for the window in which the recognizer opens, and restores the exact
+  level it saved — unless the level changed meanwhile, in which case the newer choice wins.
+  `VoiceCueAudioPolicy` holds those rules as pure functions. Every failure path is non-fatal: if the
+  phone refuses the volume write, Aura keeps listening and only the tone remains. (Window length and
+  the single restore timer were revised by the review entry above.)
+- **Configurable, off by default.** `speechCueSoundsEnabled` (DataStore key
+  `speech_cue_sounds_enabled`, default false) with Settings → Behavior → "Listening sound cues".
+  State stays visible instead, on the existing status line: Listening · Working on your request ·
+  Aura is speaking, you can interrupt · Aura paused, go ahead.
+- **Turn-taking.** `SpeechTurnTakingPolicy` supplies the end-of-turn window Android's recognizer
+  accepts as an intent extra, so a one-second pause no longer ends the sentence. The outer speech
+  timeout went 18 s → 30 s so a long utterance with thinking pauses still fits inside one turn.
+  Vosk's own endpointing on the standby path is untouched. (The extras were revised by the review
+  entry above: the first cut sent three, two of which worked against the goal.)
+- **Backchannels.** `VoiceBackchannelPolicy` (pure, deliberately narrow) treats "yeah / okay /
+  mm-hmm / got it" as conversational noise: `WakeWordBargeInPolicy` no longer pauses playback on a
+  partial that can only become a backchannel, and `WakeWordService` ignores a finalised
+  backchannel instead of cancelling the reply. "yeah play some jazz" still interrupts on the first
+  stable request partial. Excluded on purpose: yes, no, sure, right — Aura may have just asked a
+  question.
+- **Left alone.** WizardLM/PC routing, LM Studio, cloud fallback, ElevenLabs, the wake phrase and
+  its spoken acknowledgement ("Standing by. Go ahead."), AEC attachment, `SpeechEchoMatcher`, and
+  the streaming segmenter.
+
+**Streaming was already real.** Tokens reach `VoiceSpeechSegmenter` while the model is still
+generating, and ready segments are queued to `speaker.speakAndWait(queue = true)` so Android TTS
+plays them back-to-back with `QUEUE_ADD`. What remains are provider limits, not Aura's: Ollama and
+LM Studio stream tokens; ElevenLabs synthesizes one file per completed segment, so its first sound
+waits for the first segment rather than the whole answer.
+
+**Results (actual).** `:app:testDebugUnitTest --tests "com.aura.ai.voice.*" --offline` →
+BUILD SUCCESSFUL in 3m 33s, EXIT=0; **49 suites / 261 tests / 0 failures / 0 errors / 0 skipped**
+(`voice-cue-tests.log`). New or extended: `VoiceCueAudioPolicyTest` 4,
+`SpeechTurnTakingPolicyTest` 4, `VoiceBackchannelPolicyTest` 5, `WakeWordBargeInPolicyTest` 11 in
+`com.aura.ai.voice` (3 backchannel cases added; the separate 14-test variant in
+`com.aura.ai.voice.wake` was not touched), `SpeechRecognitionTimeoutPolicyTest` 6 (now asserts the
+30 s bound).
+
+**Not verified — no device, no microphone.** Nothing was installed and no recognizer ran, so the
+audible effect of the mute window, the Honour build's willingness to honour the silence extras,
+real barge-in latency, and false-interruption rates are all unmeasured. Timing log lines exist
+(`First voice answer token arrived after … ms`, `Voice reply playback completed`) but no live run
+has been captured.
+
+**Files.** New: `voice/VoiceCueAudioPolicy.kt`, `voice/RecognitionCueSilencer.kt`,
+`voice/SpeechTurnTakingPolicy.kt`, `voice/VoiceBackchannelPolicy.kt`, plus four test files.
+Modified: `voice/SpeechToText.kt`, `voice/SpeechRecognitionTimeoutPolicy.kt`,
+`voice/wake/WakeWordBargeInPolicy.kt`, `voice/WakeWordService.kt`,
+`data/settings/SettingsRepository.kt`, `ui/settings/SettingsViewModel.kt`,
+`ui/settings/SettingsScreen.kt`, `VOICE_TESTS.md`.
+
 ## Evidence reuse is now proven where it decides: a moved base and an unreadable file — 2026-12-06
 
 The reuse rule itself shipped earlier (`0e23ff1` full reuse, `60ebd2f` four-read reuse,

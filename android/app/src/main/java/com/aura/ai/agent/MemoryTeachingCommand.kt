@@ -19,6 +19,9 @@ internal object MemoryTeachingCommand {
         return sensitiveContent.containsMatchIn(fact)
     }
 
+    /** Shared with the correction path, so neither can save a credential as memory. */
+    internal fun isSensitive(text: String): Boolean = sensitiveContent.containsMatchIn(text)
+
     /** Keep explicit credential-teaching attempts out of persistent chat history. */
     fun redactForHistory(request: String): String =
         if (isSensitiveTeachingRequest(request)) REDACTED_HISTORY_TEXT else request

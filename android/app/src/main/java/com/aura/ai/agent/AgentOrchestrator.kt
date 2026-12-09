@@ -9,6 +9,8 @@ import com.aura.ai.data.repository.MemoryRepository
 import com.aura.ai.data.repository.ResearchKnowledgeRepository
 import com.aura.ai.data.repository.SkillRepository
 import com.aura.ai.data.settings.SettingsRepository
+import com.aura.ai.voice.EmergencyStopController
+import com.aura.ai.voice.EmergencyStopPhrase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
@@ -37,6 +39,7 @@ class AgentOrchestrator @Inject constructor(
     private val registry: ToolRegistry,
     private val learning: LearningEngine,
     private val json: Json,
+    private val emergencyStop: EmergencyStopController,
 ) {
     fun run(
         request: String,
@@ -54,6 +57,22 @@ class AgentOrchestrator @Inject constructor(
         voiceMode: Boolean,
     ): Flow<AgentEvent> = channelFlow {
         val cfg = settings.settings.first()
+        // The owner's stop phrase is a latch, not a request: it is checked before
+        // memory teaching, tool routing and any model call, so no reasoning step can
+        // talk Aura out of it, and while it is set Aura answers with nothing else.
+        if (EmergencyStopPhrase.matches(request)) {
+            // One halt for both entry points: the same controller the voice path uses,
+            // so a typed stop also silences speech and turns hands-free off. Writing
+            // only the latch left wakeWordEnabled=true, which made every resume check
+            // start a listener that refused and stopped itself again.
+            runCatching { emergencyStop.engage() }
+            send(AgentEvent.Answer(EmergencyStopPhrase.CONFIRMATION))
+            return@channelFlow
+        }
+        if (cfg.emergencyStopEngaged) {
+            send(AgentEvent.Answer(EmergencyStopPhrase.STOPPED_NOTICE))
+            return@channelFlow
+        }
         var spokenActionAcknowledged = false
         suspend fun acknowledgeBeforeAction(): Boolean {
             if (!voiceMode || spokenActionAcknowledged) return true
@@ -81,6 +100,24 @@ class AgentOrchestrator @Inject constructor(
                 throw cancelled
             } catch (error: Exception) {
                 send(AgentEvent.Failed("I couldn't save that memory. Please try again."))
+            }
+            return@channelFlow
+        }
+        // A stated correction replaces the saved statement it corrects. It is handled before any
+        // model call so the reply is immediate, and the old memory stays on disk as SUPERSEDED.
+        MemoryCorrectionCommand.extract(request)?.let { corrected ->
+            if (!acknowledgeBeforeAction()) return@channelFlow
+            send(AgentEvent.Phase(AgentPhase.LEARN, "Correcting saved memory"))
+            try {
+                val result = memory.applyCorrection(corrected)
+                val answer = result.previous?.let { previous ->
+                    "Corrected. I replaced \"${previous.content.take(120)}\" with: $corrected"
+                } ?: "Saved the correction. I'll remember: $corrected"
+                send(AgentEvent.Answer(answer))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                send(AgentEvent.Failed("I couldn't save that correction. Please try again."))
             }
             return@channelFlow
         }
@@ -226,17 +263,19 @@ class AgentOrchestrator @Inject constructor(
             if (isOrdinaryConversation(request)) {
                 send(AgentEvent.Phase(AgentPhase.EXECUTE, "Answering directly"))
                 val replyPrompt = if (voiceMode) {
+                    val savedMemories = memory.recallRelevant(request, AgentPrompts.MAX_VOICE_MEMORIES)
                     AgentPrompts.voiceQuickReply(
                         request = request,
                         conversationHistory = conversationHistory.takeLast(4),
                         directResponseMode = cfg.directResponseMode,
+                        memories = savedMemories,
                     )
                 } else {
                     AgentPrompts.quickReply(
                         request,
                         conversationHistory,
                         cfg.directResponseMode,
-                        memories = memory.getRelevantMemories(8).first(),
+                        memories = memory.recallRelevant(request, 8),
                         researchNotes = researchKnowledge.contextFor(request),
                     )
                 }
@@ -252,7 +291,7 @@ class AgentOrchestrator @Inject constructor(
 
             // ---- PHASE 1: UNDERSTAND ---------------------------------------
             send(AgentEvent.Phase(AgentPhase.UNDERSTAND, "Interpreting your request"))
-            val memories = memory.recall(request)
+            val memories = memory.recallRelevant(request)
             val researchNotes = researchKnowledge.contextFor(request)
             val understanding = parseUnderstanding(
                 complete(

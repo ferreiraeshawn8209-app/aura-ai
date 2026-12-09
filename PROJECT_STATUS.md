@@ -1,3 +1,219 @@
+**Where this build stands — 2026-12-09.**
+
+- **Implemented:** the memory store now records provenance, confidence and lifecycle; recall is relevance-ranked and marks used memories; explicit corrections replace the old memory as `SUPERSEDED`; duplicates and expiry are consolidated; prompts label inferred, uncertain and outdated memories. The unreachable second execution path was removed, so `AgentOrchestrator` is the only boundary.
+- **Unit tested:** full module run 2026-12-09 — **236 suites, 1238 tests, 0 failures, 0 errors, 2 skipped**. New memory suites: 27 tests.
+- **Built:** `app-debug.apk`, 106,411,576 bytes, SHA-256 `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`, 2026-12-09 02:53.
+- **Installed:** no. The phone still runs `5cf1115f…`; owner approval of the new digest is required.
+- **Hardware verified:** nothing on this build. Persistence across restart, a correction changing a later reply, and the memory migration are unverified on a device.
+
+
+## 2026-12-09 — memory foundation and one execution boundary
+
+Memory gains provenance, confidence, relevance recall, corrections and consolidation in the existing
+`MemoryRepository`/`MemoryDao`/`MemoryEntity`; schema 13 adds the columns with defaults and keeps
+every row. `RecallRelevant` replaces unordered recall in both prompt paths. Corrections are handled
+before any model call. The unreachable `AgentPipeline` path was removed; `AgentOrchestrator` is the
+only execution boundary.
+
+Full module tests and `assembleDebug` passed in one run: 236 suites / 1238 tests / 0 failures /
+0 errors / 2 skipped. APK `241ce5ee…` is built but **not installed**. No device acceptance was run.
+
+
+**Previous status — 2026-12-08.**
+
+**Where this build stands — 2026-12-08.**
+
+- **Implemented:** the typed stop goes through `EmergencyStopController.engage()` (latch, silence speech, hands-free off); `WakeWordStartup.shouldStart()` takes a required `emergencyStopEngaged` input and refuses a start while latched; `WakeWordService.onCreate` feeds its saved latch into that same call; `SettingsRepository.setWakeWord(true)` is a no-op while latched.
+- **Unit tested:** last Gradle run 2026-12-08 19:27 — 4 suites, **37 tests, 0 failures, 0 errors, 0 skipped** (`AgentOrchestratorDirectRouteTest` 28, `WakeWordStartupTest` 2, `AgentOrchestratorEmergencyStopTest` 3, `EmergencyStopControllerTest` 4). That was a focused run; no full-suite run covers these edits (the last full-suite figures, 232 suites / 1212 tests on 2026-12-07, predate the churn fix). `setWakeWord`'s latch guard needs Android `DataStore`, so it has no offline test.
+- **Built:** `android/app/build/outputs/apk/debug/app-debug.apk`, SHA-256 `5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107`, 106,470,112 bytes, 2026-12-08 19:32.
+- **Installed:** that same hash on the CRT-NX1 (`com.aura.ai.debug`, versionName 1.0.0, versionCode 1) with `adb install -r` at 2026-12-08 22:18:18; app data kept (`firstInstallTime` still 2026-10-30 01:25:43).
+- **Hardware verified (2026-12-08 23:52):** typed `stop KULTURE aura` latched — saved `wake_word_enabled = 0`, `emergency_stop_engaged = 1`; header "Turn on …" and card "Wake phrase is off"; reply "Stopped. Aura stays off until you clear the emergency stop in Settings." Churn: 2 refused start requests inside the stop's focus burst, then none (old build: 8 in ~2 s plus 5 after a reopen). Header toggle and card Enable while stopped each cost one refused start; the UI stayed OFF and the setting was not rewritten.
+- **Not verified:** all three spoken checks (quiet standby, mid-conversation, during "Standing by. Go ahead.") — no Vosk transcript exists for this build. Also open: the two residual starts, the post-clear reply latency, the watchdog device test, the live-model runs.
+
+
+## 2026-12-08 — typed emergency stop verified on the installed build; churn down to a short burst
+
+With the phone idle on Aura, the typed phrase `stop KULTURE aura` (SwiftKey auto-capitalised it to
+"Stop Kulture aura") latched the stop on the installed `5cf1115f…` build. The stored settings became
+`wake_word_enabled = 0` and `emergency_stop_engaged = 1`, the header read "Turn on …", the card read
+"Wake phrase is off", and the reply was "Stopped. Aura stays off until you clear the emergency stop in
+Settings."
+
+Churn: 2 refused start requests inside the stop's own focus burst (23:56:29.5–23:56:30.93), then
+nothing. The old build produced 8 cycles in ~2 s and 5 more after a reopen. The two residual requests
+are resume checks that read the pre-stop DataStore snapshot; the service refused both on the latch.
+
+Tapping the header toggle (23:58:53) and the card's Enable button (23:59:24) while stopped each cost
+one start the service refused; the UI stayed OFF and the settings file was not rewritten, so the
+`setWakeWord` guard held.
+
+Still unverified on hardware: every spoken check (no Vosk transcript exists for this build), the
+post-clear reply latency, the watchdog test and the live-model runs.
+
+
+## 2026-12-08 — reviewed churn-fix build installed; device latch test still not run
+
+The owner approved `5cf1115f…` and turned wireless debugging back on. Hash verified on disk, then
+`adb install -r` returned Success at 22:18 on the CRT-NX1. `firstInstallTime` is still
+2026-10-30 01:25:43 (only `lastUpdateTime` moved), so app data survived the update.
+
+As launched, the app read `wake_word_enabled = 1`, `emergency_stop_engaged = 0`, and its
+`WakeWordService` was running and finalizing speech — a valid baseline for the churn check.
+
+The typed-stop verification did not happen: between each foreground check and the injected tap the
+phone switched to the theme store and then the launcher because the owner is using the handset, so
+the taps missed Aura, no phrase was typed, and the settings file has no write since 2026-12-07 14:53.
+The churn count, the hands-free toggle state and all spoken checks therefore remain unverified on
+this build.
+
+## 2026-12-07 — post-latch wake-listener churn fixed in source
+
+The churn came from the typed stop path: `AgentOrchestrator` set only `emergencyStopEngaged`, never
+calling `EmergencyStopController.engage()`, so `wakeWordEnabled` stayed true and
+`MainActivity.checkWhetherWakeListenerCanResume()` started a listener on every resume/focus change
+that `WakeWordService.onCreate` immediately refused and stopped. Now the typed phrase goes through
+the same `engage()` as the spoken one, and `WakeWordStartup.shouldStart()` takes a required
+`emergencyStopEngaged` input and refuses to start while latched. A fresh-eyes review (2026-12-08)
+removed the duplicate refusal in `WakeWordService.onCreate` — the service now feeds its saved latch
+into that same policy call — and closed the last restart path: `SettingsRepository.setWakeWord(true)`
+is a no-op while the latch is stored, so the hands-free toggle and the Settings enable button can no
+longer start a listener the latch would stop, nor leave the toggle reading ON. Clearing the stop
+leaves hands-free off until the owner re-enables it (the setting really is off, so the toggle shows
+OFF).
+
+Verified offline: `WakeWordStartupTest` 2, `AgentOrchestratorEmergencyStopTest` 3,
+`EmergencyStopControllerTest` 4, `AgentOrchestratorDirectRouteTest` 28 — 37 tests, 0 failures;
+`:app:assembleDebug` succeeded on the reviewed sources. New APK `5cf1115f756d64acb1a431ea3aa01c1b21f61af7d7c2719fc6a15b86ff672107` (106470112 bytes, built 2026-12-08 19:32) is **not installed** (it supersedes the unreleased `c6e6b7ea…`);
+the churn, the toggle state and all spoken checks remain unverified on hardware.
+
+## 2026-12-07 — timeout build installed; emergency stop proven by typing, not by voice
+
+`4c2817db…` is now installed on the CRT-NX1 with `adb install -r`. The hash was checked on disk
+first, the certificate matches the installed app (`59df53c4…`), and `firstInstallTime` plus the
+database/prefs mtimes are unchanged, so app data survived (a copy of the SQLite files was taken to
+`.aura-backup-20261207/` before installing).
+
+On hardware, with typed input: `stop KULTURE aura` latched and answered "Stopped. Aura stays off
+until you clear the emergency stop in Settings."; the latch outlived `am force-stop` and a reopen;
+a normal question while latched was refused with no model or network activity; and
+Settings → Behavior → **Clear emergency stop** was the only thing that cleared it.
+
+Not proven: the three spoken checks. No microphone test ran and no Vosk transcript exists for this
+build, so "stop culture aura" from the handset remains unverified. Two device findings are open:
+the wake listener was requested 8 times in ~2 s immediately after latching (each instance halting
+itself — the latch held, but hands-free still read ON, so `setWakeWord(false)` from `engage()`
+is not taking effect as intended), the typed question sent after the clear was answered locally ("4") but only after several minutes.
+
+## 2026-12-07 — local text timeout raised to 240 s, voice caps untouched
+
+Decided to give local models more text budget rather than only documenting the limit: local text
+attempts now cap at 240 s (was 180 s) and the default request budget is 240 s (was 120 s), while
+voice keeps 30 s / 60 s (180 s for `qwen3:4b`). The rule moved into
+`data/remote/ProviderAttemptTimeoutPolicy.kt` so it can be tested; `ProviderChatRouter` delegates
+to it. Measured basis: 30.7 s WizardLM cold load today (49 s earlier), 127 s Qwen 4B cold turn.
+The 120 s that failed was the live test's own constant — this phone's saved budget is 533 s, and
+the app-side limit for a local model with a cloud backup was the 180 s ceiling.
+
+Verified: `ProviderAttemptTimeoutPolicyTest` 8/8 pass, `ProviderChatRouterTest` now asserts the
+policy ceiling instead of the old 180 s, and the full offline suite is **232 suites / 1212 tests /
+0 failures / 0 errors / 2 skipped**. The live two-turn WizardLM conversation through Aura's own
+client passed in 53.7 s. Not device-tested. Rebuilt debug APK (not installed):
+SHA-256 `4c2817db294bcda7bfd9b45282bc89cf54321693fdba146e40d9b1dac66a3f55`, 106,683,960 bytes, supersedes `ddd1909f…`, same debug certificate,
+`ProviderAttemptTimeoutPolicy` in `classes5.dex`.
+
+## 2026-12-07 — Tailscale tunnel restored; both directions verified
+
+`huawei` (100.79.97.20) is online over a direct LAN path (192.168.8.17:58422), `tun0` is up
+on the phone with a route to the PC, and the node key is valid until 2027-05-21. Verified:
+PC→phone ICMP 2/2 and `tailscale ping` 6–10 ms; phone→PC ICMP 2/2 and HTTP 200 from both
+`http://100.119.117.56:11434` (Aura's saved Ollama URL) and `http://100.119.117.56:1234`
+(LM Studio), plus HTTP 200 on the LAN URL Aura has saved for LM Studio. No phone setting,
+app data or installation was changed; the VPN consent dialog remains owner-only and the
+`CONNECT_VPN` broadcast is rejected by the app.
+
+One PC-side correction is recorded with it: the headless LM Studio restart had bound
+`127.0.0.1` only, which broke phone access until it was restarted with `--bind 0.0.0.0`.
+That bind now exposes the unauthenticated LM Studio API to the LAN and tailnet; reverting to
+loopback is one command but removes the phone's local-AI path. Rebinding also unloaded the
+preloaded WizardLM, so the next request pays a ~49 s cold load.
+
+## 2026-12-07 — independent watchdog, APK hash, and WizardLM's timeout wall
+
+Implemented an independent watchdog (`watchdog/WatchdogPolicy.kt`, `AuraHeartbeat.kt`,
+`AuraWatchdog.kt` plus `WatchdogPolicyTest`) that runs on its own `HandlerThread`, reads a
+15 s main-thread heartbeat from `WakeWordService`, and after 60 s of silence from a service
+that claims to be listening does exactly two things: stops that service and posts one
+notification. It holds no orchestrator, tool, model or network reference and cannot clear
+the `STOP KULTURE AURA` latch (no `EmergencyStop` reference in its files). `start()`/`stop()`
+are synchronized and idempotent, wired to `onCreate`/`onDestroy`. A 2026-12-07 review fixed a
+tick that could re-arm on a new supervisor after stop/start and removed two unused test
+seams; 6 policy tests pass. It is not device-tested and does not survive a process kill.
+
+Debug APK for the device pass, not installed:
+`android/app/build/outputs/apk/debug/app-debug.apk`, `com.aura.ai.debug` 1.0.0
+(versionCode 1), SHA-256 `ddd1909f65f1c52361ea3ed0adef472b8cbe5dfd4efd845276a3270ab91e5bc6`,
+106,683,960 bytes, signed with the same debug certificate as the installed build
+(`59df53c4…`), so `adb install -r` preserves app data. `haltForEmergencyStop` and
+`aura-watchdog` were found in its dex files.
+
+Full offline suite: **231 suites / 1204 tests / 0 failures / 0 errors / 2 skipped** (the two
+skips are the env-gated live tests). Focused watchdog run: 11 tests, 0 failures.
+
+Local AI: LM Studio had to be restarted headlessly on port 1234; the phone's saved URL is
+already the correct `http://192.168.8.18:1234/v1` and the handset reaches it. WizardLM
+answered through Aura's own client path but exceeded the 120 s per-request cap on this
+GPU-less PC (partial stream, then Aura's typed timeout); a direct request with a 900 s
+budget returned a valid reply in 16 tokens. `qwen3:1.7b` passed Aura's live two-turn test;
+`qwen3:4b-q4_K_M` is still unexercised. Tailscale remains inactive pending the owner
+unlocking the phone and tapping Connect. No hardware test of the emergency stop has run.
+
+## 2026-12-06 — review pass: latch before the acknowledgement route, one halt path, fewer tests
+
+The quiet-standby guard was documented as sitting before the wake-acknowledgement route but actually
+sat below it, where the phrase only reached the latch through a forwarded command prefix and the
+transcript merger. It now runs after the two echo filters and before the acknowledgement, backchannel,
+barge-in and session routes, and both callers share one `haltForEmergencyStop()`. A wake-prefixed
+phrase ("yo yo yo stop culture aura") is a real stop — the session strips the wake words — so the
+checklist claim that it must not stop was corrected. `EmergencyStopPhraseTest` went from 7 tests / 33
+cases to 5 / 15 with no rule dropped. Focused run: 10 suites / 81 tests / 0 failures. No APK built or
+installed; device acceptance is unchanged.
+
+## 2026-12-06 — the emergency stop now works from quiet standby, without the wake phrase
+
+`STOP KULTURE AURA` previously only fired once a command was already being handled, so saying it
+during quiet standby — the phone's default hands-free mode — did nothing. `WakeWordService.WakeListener`
+now tests every Vosk final alternative before the acknowledgement, backchannel, barge-in and session
+routes, and halts through the same latch and `stopForEmergencyStop()` as the command path.
+
+The bundled offline model has no `kulture` in its graph (`culture` present, `kulture` absent), so
+`EmergencyStopPhrase.matchesSpoken` accepts the recogniser's spelling of that one coined word while
+still requiring the whole utterance; typed text keeps the exact `KULTURE` rule. That tolerance is a
+deliberate, recorded decision: no file of the bundled model contains `kulture`, so an exact-only
+spoken match could never fire and the control would be dead on the shipped model, while
+whole-utterance equality still keeps accidental activation out and the only newly accepted string is
+the bare "stop culture aura". Focused run: 10 suites / 83 tests / 0 failures; after the decision the
+three emergency-stop classes were re-run green (3 suites / 14 tests). No APK was built or installed,
+so standby recognition on the phone is unverified — the handset's spelling for the coined word
+still needs one live check, and the device checks in `NEXT_STEPS.md` item 1 were rewritten accordingly.
+
+## 2026-12-06 — Audit, scorecard and the `STOP KULTURE AURA` emergency stop
+
+The full tree was audited against the machine, not the documents. Unit suite 1186 tests pass (227
+suites, 2 opt-in live-server skips). Verified live: Ollama lists `wizardlm-uncensored:7b-q4_k_m`,
+`qwen3:1.7b` and `qwen3:4b-q4_K_M`; LM Studio serves `wizardlm-7b-uncensored` and several Qwen models
+on **port 1234**, so the saved `:1235` endpoint has nothing behind it; the PC tailnet node is online
+but the phone's node is offline; the phone (`CRT-NX1`, Android 15) has only `com.aura.ai.debug`
+v1.0.0 from 2026-11-21 with `WakeWordService` running, so the installed build predates this work and
+no separate T1000 package exists.
+
+Implemented this session: `STOP KULTURE AURA` as a deterministic pre-model interceptor
+(`EmergencyStopPhrase`), a persisted owner-only-cleared latch (`EmergencyStopController`), refusal in
+`AgentOrchestrator` before memory teaching/routers/tools/model, halt-and-stop in `WakeWordService`
+(command path, latch observer, startup gate), no resume prompt from `WakeWordBootReceiver` while
+latched, and a Settings status line plus "Clear emergency stop". 11 new tests pass. No device test
+exists yet, and no external watchdog exists. See `AI_HANDOVER.md` for the full scorecard (3 COMPLETE,
+23 PARTIALLY COMPLETE, 1 NEEDS TESTING, 2 BROKEN, 2 NOT STARTED; ~50 % implemented, ~15–20 %
+verified end-to-end).
 ## 2026-12-06 — Reuse evidence is proven where it decides: moved base, unreadable file
 
 `AutonomousMissionRepository.inspectForRetry` had two untested branches, both in the

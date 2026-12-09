@@ -23,7 +23,7 @@ import com.aura.ai.data.local.entity.TaskHistoryEntity
 import com.aura.ai.data.local.entity.WorkflowDispatchClaimEntity
 
 /** The schema version every supported installation upgrades to through the migration chain. */
-internal const val T1000_SCHEMA_VERSION = 12
+internal const val T1000_SCHEMA_VERSION = 13
 
 @Database(
     entities = [

@@ -31,8 +31,28 @@ interface MemoryDao {
     @Query("SELECT * FROM memory ORDER BY importance DESC, updatedTimestamp DESC LIMIT :limit")
     fun getTopMemories(limit: Int = 20): Flow<List<MemoryEntity>>
 
-    @Query("SELECT * FROM memory WHERE content LIKE '%' || :query || '%' ORDER BY importance DESC, updatedTimestamp DESC")
+    @Query(
+        "SELECT * FROM memory WHERE status = 'ACTIVE' AND content LIKE '%' || :query || '%' " +
+            "ORDER BY importance DESC, updatedTimestamp DESC",
+    )
     fun searchMemories(query: String): Flow<List<MemoryEntity>>
+
+    /** Bounded candidate set for relevance ranking; [MemoryRetrieval] does the scoring. */
+    @Query("SELECT * FROM memory WHERE status = 'ACTIVE' ORDER BY importance DESC, updatedTimestamp DESC LIMIT :limit")
+    suspend fun getActiveMemories(limit: Int): List<MemoryEntity>
+
+    /** Retires a replaced memory without deleting it; the audit trail keeps both rows. */
+    @Query(
+        "UPDATE memory SET status = 'SUPERSEDED', supersededBy = :newId, updatedTimestamp = :now WHERE id = :oldId",
+    )
+    suspend fun supersede(oldId: Long, newId: Long, now: Long): Int
+
+    @Query("UPDATE memory SET status = :status, updatedTimestamp = :now WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String, now: Long): Int
+
+    /** Records that a recalled memory was actually used, so useful memories rank higher. */
+    @Query("UPDATE memory SET useCount = useCount + 1, lastUsedAt = :now WHERE id IN (:ids)")
+    suspend fun markUsed(ids: List<Long>, now: Long): Int
 
     @Query("DELETE FROM memory WHERE createdTimestamp < :beforeTimestamp")
     suspend fun deleteMemoriesOlderThan(beforeTimestamp: Long)

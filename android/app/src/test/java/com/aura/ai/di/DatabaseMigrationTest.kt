@@ -2,6 +2,7 @@ package com.aura.ai.di
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.aura.ai.data.local.MemoryProvenanceMigration12To13
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
@@ -219,10 +220,32 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun migration12To13AddsMemoryLifecycleColumnsWithoutRewritingMemories() {
+        val database = mock<SupportSQLiteDatabase>()
+
+        MemoryProvenanceMigration12To13().migrate(database)
+
+        val statements = argumentCaptor<String>()
+        verify(database, times(7)).execSQL(statements.capture())
+        assertEquals(
+            "ALTER TABLE memory ADD COLUMN provenance TEXT NOT NULL DEFAULT 'USER_STATED'",
+            statements.firstValue,
+        )
+        assertEquals(
+            "ALTER TABLE memory ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'",
+            statements.allValues[2],
+        )
+        // New columns carry defaults, so every existing memory stays readable and active.
+        assertTrue(statements.allValues.none { it.contains("UPDATE", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("DELETE", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("DROP", ignoreCase = true) })
+    }
+
+    @Test
     fun theMigrationChainIsRegisteredInOrderFromVersionOneToTheCurrentVersion() {
         val migrations = DatabaseModule.T1000_MIGRATIONS
 
-        assertEquals(11, migrations.size)
+        assertEquals(12, migrations.size)
         migrations.forEachIndexed { index, migration ->
             assertEquals("step ${index + 1}", index + 1, migration.startVersion)
             assertEquals("step ${index + 1}", index + 2, migration.endVersion)

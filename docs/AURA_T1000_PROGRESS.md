@@ -72,11 +72,34 @@ memory system:
   correction repository 5), all passing.
 - APK: `android/app/build/outputs/apk/debug/app-debug.apk`, 106,411,576 bytes, SHA-256
   `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`.
-- **No install and no device test** in this session. Device acceptance for persistence, correction
-  behaviour and the emergency phrase is still owed, and must not be reported as passed until run.
+## Device acceptance on the Honor CRT-NX1 — 2026-12-09
+
+The APK above was installed with `adb install -r` after the owner approved that digest and after the
+new signer was compared with the installed one (`59df53c4…`, CN=Android Debug). The app updated in
+place and kept its data, and the database migrated 12 → 13 on the device (the single existing memory
+became `USER_STATED` / `ACTIVE` / confidence 80; 434 messages intact).
+
+| Test | Result | What was seen |
+| --- | --- | --- |
+| A. Persistence across a full close | PASS | A taught fact was still used after force-stop and relaunch; `useCount` and `lastUsedAt` changed. |
+| B. Correction supersedes | PASS | Old row `SUPERSEDED` with `supersededBy`, new row `USER_CONFIRMED` (95); the next answer used the new value and the retired row stayed unused. |
+| C. Relevance | FAIL | The answer was correct, but all five active memories gained `useCount`, including the car and office memories. |
+| D. Wake word and voice | PARTIAL | The spoken phrase reached `AgentOrchestrator` and produced a reply, but only as text: the speech-synthesis provider rejected its key, so nothing was spoken. |
+| E. `STOP KULTURE AURA` | PASS | Exact stop notice, `08 01` latch, listening halted, wake service destroyed, wake phrase off, and the latch plus the refusal survived a restart. Cleared in Settings afterwards. |
+
+Test C is the expected result of two working parts that combine badly: `MemoryRetrieval.rank` fills
+free slots with the strongest active memories so a topic-free follow-up still has context, and
+`MemoryRepository.recallRelevant` marks every returned memory as used. Unrelated memories are thus
+sent to the model and rise in future ranking. Fix options: add fillers only when the request has no
+content words, or do not mark fillers as used.
+
+The wake-word test also showed the speech key problem: the reply was text and the provider error was
+drawn as a card over the transcript. Separately, the chat draws provider-fallback `EXEC` lines as
+bubbles.
 
 ## Next
 
-1. Owner approval of the SHA-256 above, then install and run the device acceptance list.
-2. Persist an interrupted chat task (plan plus completed step index) and offer resume.
-3. Surface memory provenance, confidence and replaced-memory history in the Memory screen.
+1. Persist an interrupted chat task (plan plus completed step index) and offer resume.
+2. Fix relevance recall so unrelated memories are neither injected nor marked used.
+3. Fix or replace the rejected speech-synthesis key, then re-run the spoken part of test D.
+4. Surface memory provenance, confidence and replaced-memory history in the Memory screen.

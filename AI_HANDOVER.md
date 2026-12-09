@@ -3,9 +3,34 @@
 - **Implemented:** memory provenance, confidence and lifecycle (schema 13 + `MemoryProvenanceMigration12To13`); relevance-ranked recall with usage marking; explicit corrections that retire the old memory as `SUPERSEDED`; duplicate merge and expiry marking; prompt lines that label inferred, uncertain and possibly outdated memories; the unreachable second execution path (`agent/core/AgentPipeline`, its `ToolRegistry`, `AgentModule` and test) removed so `AgentOrchestrator` is the only boundary.
 - **Unit tested:** full module `:app:testDebugUnitTest` on 2026-12-09 — **236 suites, 1238 tests, 0 failures, 0 errors, 2 skipped** (`/tmp/aura-final-check-2.log`). New memory suites: 27 tests. Three earlier full runs failed on test-harness assumptions, not on weakened production behaviour; the only production fix they caused is the duplicate-column guard in the migration.
 - **Built:** `android/app/build/outputs/apk/debug/app-debug.apk`, SHA-256 `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`, 106,411,576 bytes, 2026-12-09 02:53.
-- **Installed:** no. The previous build `5cf1115f…` is still on the phone. This APK needs owner approval of the exact digest.
-- **Hardware verified:** nothing on this build. The emergency stop was hardware-verified on `5cf1115f…` (see below). Persistence across a real restart, a correction changing a later reply, and the memory migration on a device are unverified.
+- **Installed:** yes, on 2026-12-09 on the Honor CRT-NX1 with `adb install -r`. The signer matched `59df53c4…` (CN=Android Debug), so the update kept the app data; schema 12 → 13 migrated on the device. Backup: `/tmp/aura-backup-20261209/`.
+- **Hardware verified (2026-12-09):** A persistence PASS, B correction PASS, C relevance FAIL, D wake word PARTIAL (text reply only, speech synthesis rejected its key), E `STOP KULTURE AURA` PASS (latched, halted listening, survived a restart). Full evidence table and defects in `HANDOVER.md` section 5a.
 - **Docs:** root `HANDOVER.md` and `docs/AURA_T1000_PROGRESS.md` now exist; the latter was previously missing despite being cited.
+
+
+## Device validation on the Honor CRT-NX1 — 2026-12-09
+
+Owner approved SHA-256 `241ce5ee…`. The file was re-hashed (106,411,576 bytes), the phone was
+confirmed as HONOR CRT-NX1 on Android 15, and the new signer matched the installed one, so
+`adb install -r` updated `com.aura.ai.debug` in place and kept the data. Pre-upgrade APK, a
+`run-as` tar of the app data and database copies were saved to `/tmp/aura-backup-20261209/`.
+
+Device results: **A PASS** (a taught fact survived force-stop and relaunch and answered the next
+question; `useCount` and `lastUsedAt` changed), **B PASS** (a correction retired the old memory as
+`SUPERSEDED` with `supersededBy` and the next answer used the new value; the retired row stayed
+unused), **C FAIL** (the answer was correct, but all active memories, including unrelated ones,
+were marked used — `MemoryRetrieval.rank` fillers plus `recallRelevant` usage marking), **D PARTIAL**
+(the spoken wake phrase reached the orchestrator and produced "Yo! What's up?", but only as text
+because the text-to-speech provider rejected its key), **E PASS** (exact stop notice, `08 01`
+latch, "Emergency stop is engaged; halting hands-free listening", wake service destroyed, wake
+phrase off, latch and refusal survived a restart; cleared in Settings afterwards).
+
+Defects: D1 unrelated memories marked used (medium), D2 rejected speech key leaves hands-free
+replies silent (high for voice acceptance), D3 provider error and EXEC lines drawn as cards over
+the transcript (low). The schema 12 → 13 migration is device-verified; it was not before.
+
+**Next.** Implement restart recovery for interrupted chat tasks (plan plus step index in
+`task_history`, resume offer in chat), then fix D1 and D2.
 
 
 ## Memory foundation and one execution boundary — 2026-12-09

@@ -3,8 +3,42 @@
 - **Implemented:** the memory store now records provenance, confidence and lifecycle; recall is relevance-ranked and marks used memories; explicit corrections replace the old memory as `SUPERSEDED`; duplicates and expiry are consolidated; prompts label inferred, uncertain and outdated memories. The unreachable second execution path was removed, so `AgentOrchestrator` is the only boundary.
 - **Unit tested:** full module run 2026-12-09 — **236 suites, 1238 tests, 0 failures, 0 errors, 2 skipped**. New memory suites: 27 tests.
 - **Built:** `app-debug.apk`, 106,411,576 bytes, SHA-256 `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`, 2026-12-09 02:53.
-- **Installed:** no. The phone still runs `5cf1115f…`; owner approval of the new digest is required.
-- **Hardware verified:** nothing on this build. Persistence across restart, a correction changing a later reply, and the memory migration are unverified on a device.
+- **Installed:** yes. `241ce5ee…` was installed on the Honor CRT-NX1 on 2026-12-09 with `adb install -r`; the signer matched, so the app updated in place and kept its data. Schema 12 → 13 migrated on the device.
+- **Hardware verified (2026-12-09):** test A (a saved fact survives a full app close) PASS, test B (a correction retires the old memory and the next answer uses the new one) PASS, test E (`STOP KULTURE AURA` latches, halts listening, survives a restart) PASS, test C (unrelated memories are not injected) FAIL — every active memory is marked used, test D (wake word → orchestrator → voice) PARTIAL — the phrase woke Aura and produced a text reply, but speech output failed on a rejected text-to-speech key. Details in `HANDOVER.md` section 5a.
+
+
+## 2026-12-09 — device validation of the memory build on the Honor CRT-NX1
+
+APK `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886` (106,411,576 bytes) was
+installed over the previous debug build after the owner approved that digest and after the signer
+was compared: both APKs carry certificate `59df53c4…` (CN=Android Debug), so `adb install -r`
+updated in place and kept the data (`firstInstallTime` unchanged, `lastUpdateTime` 11:54:52).
+App data and the old APK were backed up to `/tmp/aura-backup-20261209/` first.
+
+The database migrated 12 → 13 on the device: the single existing memory became `USER_STATED` /
+`ACTIVE` / confidence 80, and 434 messages survived.
+
+- **A — persistence: PASS.** A taught fact ("I take my coffee black with no sugar") was still used
+  after a force-stop and relaunch; "How do I take my coffee?" answered "Black, no sugar." and the
+  row's `useCount` rose to 1 with `lastUsedAt` set.
+- **B — correction: PASS.** "No, actually my sister is called Ana" marked "my sister is called
+  Maria" as `SUPERSEDED` with `supersededBy` pointing at the new `USER_CONFIRMED` row, and the next
+  question answered "Ana". The retired row's `useCount` stayed 0.
+- **C — relevance: FAIL.** The answer was right, but all five active memories gained `useCount`,
+  including the car and office memories. `MemoryRetrieval.rank` fills free slots with the strongest
+  active memories and `recallRelevant` marks every returned memory as used.
+- **D — wake word and voice: PARTIAL.** Hands-free opened the microphone, the spoken "Yo, yo, yo"
+  reached the orchestrator (stored transcript `yo yo yo`) and produced "Yo! What's up?". The reply
+  was text only: the chat showed "ElevenLabs rejected this API key…", so no speech was heard.
+- **E — emergency stop: PASS.** The typed phrase gave the exact stop notice, saved
+  `emergency_stop_engaged` as `08 01`, logged "Emergency stop is engaged; halting hands-free
+  listening", destroyed the wake service, and turned the wake phrase off in the UI. After a restart
+  the latch was still set, no `WakeWordService` started, and a normal message was refused with "Aura
+  is stopped…". The stop was cleared in Settings afterwards.
+
+Open defects: D1 relevance recall marks unrelated memories used (medium); D2 the rejected
+speech-synthesis key keeps hands-free replies silent (high for voice acceptance); D3 provider
+fallback lines and the provider error appear as cards over the transcript (low).
 
 
 ## 2026-12-09 — memory foundation and one execution boundary

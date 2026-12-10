@@ -1,3 +1,40 @@
+**Where this build stands — 2026-12-10 (recovery commit reviewed and tightened).**
+
+- **Fixed after review of `c1b33ca`:** a provider failure now closes the run as `FAILED` instead of
+  leaving it `RUNNING`; a step that was running when the app died is reported and not repeated
+  (`recordStepStart` + `interruptedStepIndex`); only one row can be `RUNNING`, because `start`
+  retires older rows before it inserts; a stopped or discarded row now gets `finishedAt`, so
+  retention can delete it.
+- **Simplified:** one `retire(taskId, status)` replaces `cancel`/`discard`, `retire`/`retireRunning`
+  replace the two old update queries, and the unused conversation-context and success-criteria
+  fields, the unused DAO query, the dead `AgentException` and the doubled step count are gone.
+- **Unit tested:** `RoomTaskCheckpointStoreTest` 9, `TaskCheckpointTest` 7,
+  `AgentOrchestratorResumeTest` 5, `ChatViewModelTest` 24 — 45 tests, 0 failures.
+- **Not verified:** no APK built or installed for this review and no device test repeated; the
+  phone could not be driven at the time.
+
+
+**Where this build stands — 2026-12-10 (planner prompt fixed, device re-test blocked).**
+
+- **Cause found:** the plan request was rejected with HTTP 413, not slow. The app's saved chat read
+  `Request too large for model qwen/qwen3.8-27b ... on input tokens per minute (ITPM): Limit 7000,
+  Requested 7061`. Groq's free tier allows 7000 input tokens per request for that model, so the
+  plan phase failed every time and no `task_history` row was written.
+- **Fixed:** the plan routing rules were cut from 11.8k to 6.2k characters with every safety line
+  kept, each tool catalog description is now cut at 130 characters, and a 413 now says the request
+  is over the model's limit instead of printing the provider JSON.
+- **Unit tested:** `PlanPromptBudgetTest` (2), `AgentPromptsTest` (6), `CloudChatRepositoryTest`
+  (9) — 17 tests, 0 failures.
+- **Installed:** `app-debug.apk`, 106,374,900 bytes, 2026-12-10 06:50, SHA-256
+  `3ea5eaafbf63949b2cecf1af3d54700832b317dc4dc7d321c7770c4a79c399`; `adb install -r` succeeded and
+  kept the app data.
+- **Device re-test BLOCKED:** the phone now shows Aura in forced landscape, and no injected tap
+  lands (key events still work), so no task could be started. The interruption, Resume and Discard
+  test is still owed and needs the phone in its normal portrait view.
+- **Not verified:** that the trimmed prompt returns a plan over the network, and all of the resume
+  behaviour that depends on it.
+
+
 **Where this build stands — 2026-12-10 (device validation of the recovery build).**
 
 - **Installed:** `app-debug.apk`, 106,050,921 bytes, 2026-12-10 04:34:37, SHA-256

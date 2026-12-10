@@ -1,3 +1,89 @@
+## 2026-12-10 — review of c1b33ca: checkpoint code simplified, two wrong-resume defects closed
+
+**Task.** Read the recovery commit again with fresh eyes, simplify the checkpoint store and the
+orchestrator changes, drop what is not used, and prove that a killed run is never offered or
+resumed wrongly.
+
+**Defects found in c1b33ca.**
+
+1. *A failed run stayed `RUNNING`.* Both catches named `AgentException`, which nothing in the file
+   throws any more. A provider failure (for example the HTTP 413 from the plan call) throws
+   `IllegalStateException`, so the row kept `RUNNING` and the owner was offered a Resume for a
+   request that had already failed for a reason that repeats. Now `catch (e: Exception)` closes the
+   run as `FAILED`.
+2. *A step killed inside its tool could run twice.* The step index was saved only after the tool
+   returned, so a kill during `place_demo_trade` or `send_text_message` left a row that looked as
+   if the step never started, and Resume ran it again. `recordStepStart` now writes
+   `currentStepIndex` before the action. `findInterrupted` reports that step as
+   `interruptedStepIndex`, `remainingSteps()` never returns it, and the resumed answer says the
+   step was not repeated so the owner can check its result.
+3. *Two `RUNNING` rows were possible.* `start` inserted the new row and then retired the old one; a
+   kill between the two statements left two rows, and after the newer run finished the older one
+   would have surfaced as a resumable task. `start` now calls `retireRunning` before the insert.
+4. *Retention could never delete a stopped or discarded row.* `updateStatus` left `finishedAt` at 0,
+   so `deleteFinishedBefore` skipped those rows forever. `retire` now sets `finishedAt`.
+
+**Simplifications.** `TaskCheckpointStore.cancel` + `discard` became one `retire(taskId, status)`;
+`updateStatus` + `cancelOtherRunning` became `retire` + `retireRunning`; the unused
+`updateProgress` DAO query is gone; `TaskContextTurn`, the saved conversation context and the
+invented `successCriteria` field are gone because resume never read them (`contextJson` stays in
+the table for old rows only); the duplicated completed-step count in `ChatViewModel` now uses
+`TaskCheckpoint.completedCount`; `InterruptedTaskUi` lost two fields the card never showed; the dead
+`AgentException`, `TaskCheckpoint.isResumable` and `hasWorkLeft` are removed.
+
+**Safety kept.** Only `RUNNING` rows are offered. `findInterrupted` refuses a row whose plan is
+empty or unreadable. Resume refuses while the app is busy or before history loads, and
+`refreshInterruptedTask` now ignores the database while `busy`, so a live run cannot offer itself.
+A latched `STOP KULTURE AURA` still answers instead of resuming, and the owner's stop retires the
+row as `CANCELLED` so it is not offered again.
+
+**Tests.** 45 tests, 0 failures: `RoomTaskCheckpointStoreTest` 9 (new, real in-memory Room),
+`TaskCheckpointTest` 7, `AgentOrchestratorResumeTest` 5, `ChatViewModelTest` 24. New cases: a run
+killed inside a step is not asked to repeat it; only one row is `RUNNING`; retention never deletes
+an unfinished row; a retired row cannot go back to `RUNNING`; a provider failure while resuming
+closes the run. `EXIT=0`.
+
+**Not run.** No APK was built or installed for this review, and no device test was repeated. The
+phone could not be driven during the earlier session because injected taps did not land.
+
+
+## 2026-12-10 — planner prompt stayed over the provider limit (HTTP 413); prompt trimmed
+
+**Cause.** The plan request was too large for one provider request, not slow. The app's own chat
+history recorded `Cloud model request failed: HTTP 413: {"error":{"message":"Request too large
+for model `qwen/qwen3.8-27b` ... on input tokens per minute (ITPM): Limit 7000, Requested 7061,
+please reduce your message size"`. Groq's free tier allows 7000 input tokens per request for that
+model, so the plan phase failed every time and `checkpoints.start` never ran. Waiting cannot help;
+the same prompt fails again. The measured plan prompt was about 27.5k characters: 11.8k of tool
+routing rules plus 10k of tool catalog plus the identity block.
+
+**Fix.** The routing-rules block in `AgentPrompts.plan` was rewritten from 11,833 to 6,166
+characters with every safety sentence kept (PC connector limits, untrusted page and repository
+text, no silent sends, never guess a number, PR and merge limits). `ToolRegistry.catalog()` now
+cuts each tool description at 130 characters, so the catalog no longer repeats the rules. A
+413 now returns "This request is larger than the model's per-request token limit. Choose a
+different model or shorten the request." instead of the raw provider JSON.
+
+**Checks.** New `PlanPromptBudgetTest` (2 tests) fails if a 60-tool plan prompt is estimated over
+6000 tokens, and fails if any catalog line is over 230 characters. `AgentPromptsTest` (6) and
+`CloudChatRepositoryTest` (9) still pass: 17 tests, 0 failures.
+
+**Build.** `:app:assembleDebug` -> BUILD SUCCESSFUL, `android/app/build/outputs/apk/debug/app-debug.apk`,
+106,374,900 bytes, 2026-12-10 06:50, SHA-256
+`3ea5eaafbf63949b2cecf1af3d54700832b317dc4dc7d321c7770c4a79c399`. Installed with `adb install -r`
+-> `Success`; `firstInstallTime` 2026-10-30 01:25:43 unchanged, `lastUpdateTime` 2026-12-10 06:53:09.
+
+**Device re-test: BLOCKED by the phone, not the app.** After the install the phone renders Aura in
+forced landscape (2388x1080, `mDisplayRotation=ROTATION_270`, touch panel still 1080x2388). Key
+events work (HOME, TAB), but no injected tap lands: tested every rotation mapping of the Send and
+More buttons and of the "Tap to speak to Aura" button, plus `input touchscreen tap`, `input swipe`,
+`input motionevent` and `input -d 0 tap`. Nothing changed on screen. So the interruption, Resume
+and Discard test could not be repeated. It still needs a phone in its normal portrait view.
+
+**Not verified.** That the trimmed prompt now returns a plan over HTTP, and everything that depends
+on it: the saved checkpoint row, Resume, the completed-step count, Discard, the no-repeat rule.
+
+
 ## 2026-12-10 — device validation of the recovery build: migration and stop pass, resume blocked
 
 **Build.** `./gradlew :app:assembleDebug` after deleting the old APK → BUILD SUCCESSFUL, `APK_EXIT=0`.

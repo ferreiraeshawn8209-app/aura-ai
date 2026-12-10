@@ -6,7 +6,6 @@ import com.aura.ai.agent.Observation
 import com.aura.ai.agent.Plan
 import com.aura.ai.agent.task.TaskCheckpoint
 import com.aura.ai.agent.task.TaskCheckpointStore
-import com.aura.ai.agent.task.TaskContextTurn
 import com.aura.ai.data.local.entity.TaskOutcome
 import com.aura.ai.data.local.entity.TaskRunStatus
 import com.aura.ai.agent.AgentEvent
@@ -1084,14 +1083,14 @@ private fun noOpCheckpoints(): TaskCheckpointStore = object : TaskCheckpointStor
     override suspend fun start(
         request: String,
         objective: String,
-        successCriteria: List<String>,
         plan: Plan,
-        context: List<TaskContextTurn>,
         startedAt: Long,
         now: Long,
     ): Long = 0L
 
     override suspend fun replacePlan(taskId: Long, plan: Plan, now: Long) = Unit
+
+    override suspend fun recordStepStart(taskId: Long, stepIndex: Int, now: Long) = Unit
 
     override suspend fun recordStep(taskId: Long, stepIndex: Int, observation: Observation, now: Long) = Unit
 
@@ -1105,9 +1104,7 @@ private fun noOpCheckpoints(): TaskCheckpointStore = object : TaskCheckpointStor
         now: Long,
     ) = Unit
 
-    override suspend fun cancel(taskId: Long, now: Long) = Unit
-
-    override suspend fun discard(taskId: Long, now: Long) = Unit
+    override suspend fun retire(taskId: Long, status: TaskRunStatus, now: Long) = Unit
 
     override suspend fun findInterrupted(): TaskCheckpoint? = null
 }

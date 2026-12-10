@@ -42,17 +42,9 @@ interface TaskHistoryDao {
     @Query("UPDATE task_history SET planJson = :planJson, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePlan(id: Long, planJson: String, updatedAt: Long)
 
-    /** Saved after every step, so a resume knows exactly what already happened. */
-    @Query(
-        "UPDATE task_history SET currentStepIndex = :currentStepIndex, " +
-            "completedStepsJson = :completedStepsJson, updatedAt = :updatedAt WHERE id = :id",
-    )
-    suspend fun updateProgress(
-        id: Long,
-        currentStepIndex: Int,
-        completedStepsJson: String,
-        updatedAt: Long,
-    )
+    /** Marks the step that is about to run, before its action happens. */
+    @Query("UPDATE task_history SET currentStepIndex = :stepIndex, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun saveStepStart(id: Long, stepIndex: Int, updatedAt: Long)
 
     /**
      * One statement writes the finished step and its result together, so a kill can never leave a
@@ -87,13 +79,17 @@ interface TaskHistoryDao {
         finishedAt: Long,
     )
 
-    @Query("UPDATE task_history SET status = :status, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateStatus(id: Long, status: String, updatedAt: Long)
+    /** End a run by owner action. `finishedAt` is set so retention can delete it later. */
+    @Query(
+        "UPDATE task_history SET status = :status, finishedAt = :now, updatedAt = :now " +
+            "WHERE id = :id AND status = 'RUNNING'",
+    )
+    suspend fun retire(id: Long, status: String, now: Long)
 
     /** Only one task can be resumable: starting a new one retires any older unfinished row. */
     @Query(
         "UPDATE task_history SET status = 'CANCELLED', finishedAt = :now, updatedAt = :now " +
-            "WHERE status = 'RUNNING' AND id != :keepId",
+            "WHERE status = 'RUNNING'",
     )
-    suspend fun cancelOtherRunning(keepId: Long, now: Long)
+    suspend fun retireRunning(now: Long)
 }

@@ -2,13 +2,13 @@ package com.aura.ai.agent
 
 import com.aura.ai.agent.task.TaskCheckpoint
 import com.aura.ai.agent.task.TaskCheckpointStore
-import com.aura.ai.agent.task.TaskContextTurn
 import com.aura.ai.agent.tool.Tool
 import com.aura.ai.agent.tool.ToolRegistry
 import com.aura.ai.agent.tool.ToolResult
 import com.aura.ai.data.remote.CloudChatRepository
 import com.aura.ai.data.remote.ProviderChatRouter
 import com.aura.ai.data.remote.ollama.ChatChunk
+import com.aura.ai.data.remote.ollama.OllamaError
 import com.aura.ai.data.remote.ollama.OllamaRepository
 import com.aura.ai.data.repository.MemoryRepository
 import com.aura.ai.data.repository.ResearchKnowledgeRepository
@@ -34,7 +34,8 @@ import org.mockito.kotlin.whenever
 
 /**
  * A resumed task must continue from the last saved step. The step that already ran is skipped
- * before the tool is called, so no completed action is executed twice.
+ * before the tool is called, so no completed action is executed twice. A run that fails while it
+ * is being resumed must be closed, so it is not offered again.
  */
 class AgentOrchestratorResumeTest {
     private val search = RecordingTool("search_public_web", ToolResult(true, "Second result"))
@@ -51,21 +52,20 @@ class AgentOrchestratorResumeTest {
         taskId = 12,
         request = "Search the web for Aura and open the results",
         objective = "Find and open the Aura search results",
-        successCriteria = listOf("The results are open"),
         plan = plan,
         observations = if (completed.isEmpty()) emptyList() else listOf(Observation(0, true, "First result")),
         completedStepIndexes = completed,
-        context = listOf(TaskContextTurn("user", "Search the web for Aura")),
     )
 
     private suspend fun orchestrator(
         settings: SettingsRepository,
         store: TaskCheckpointStore,
+        answer: () -> ChatChunk = { ChatChunk.Delta("The results are open.") },
     ): AgentOrchestrator {
         val ollama = mock<OllamaRepository>()
         // The router passes nulls for the optional output limits, so the stub must accept them.
         whenever(ollama.chat(any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .thenReturn(flowOf(ChatChunk.Delta("The results are open."), ChatChunk.Done(5)))
+            .thenReturn(flowOf(answer(), ChatChunk.Done(5)))
         val memory = mock<MemoryRepository>()
         whenever(memory.recallRelevant(any(), any(), any())).thenReturn(emptyList())
         return AgentOrchestrator(
@@ -136,7 +136,41 @@ class AgentOrchestratorResumeTest {
         assertTrue(events.filterIsInstance<AgentEvent.Answer>().single().text.contains("stopped", ignoreCase = true))
         // The task stays resumable: the stop is temporary, the work is not lost.
         assertEquals(null, store.finishedTaskId)
-        assertEquals(null, store.cancelledTaskId)
+        assertEquals(null, store.retiredStatus)
+    }
+
+    @Test
+    fun aStepThatWasRunningWhenTheAppDiedIsReportedAndNeverRepeated() = runTest {
+        val store = RecordingStore()
+        val orchestrator = orchestrator(
+            settings(T1000Settings(aiProvider = AiProvider.OLLAMA, selectedModel = "qwen3:1.7b")),
+            store,
+        )
+
+        val events = orchestrator.resume(
+            checkpoint(completed = emptyList()).copy(interruptedStepIndex = 0),
+        ).toList()
+
+        assertEquals("the interrupted action must not run again", null, search.receivedArgs)
+        assertEquals(mapOf("app_name" to "Browser"), openApp.receivedArgs)
+        val reported = events.filterIsInstance<AgentEvent.StepObserved>().first().observation
+        assertEquals(0, reported.stepIndex)
+        assertTrue(reported.error.orEmpty().contains("not repeated"))
+    }
+
+    @Test
+    fun aProviderFailureWhileResumingClosesTheRunInsteadOfLeavingItResumable() = runTest {
+        val store = RecordingStore()
+        val orchestrator = orchestrator(
+            settings(T1000Settings(aiProvider = AiProvider.OLLAMA, selectedModel = "qwen3:1.7b")),
+            store,
+            answer = { ChatChunk.Error(OllamaError.Unreachable("http://pc:11434", "connection refused")) },
+        )
+
+        val events = orchestrator.resume(checkpoint(completed = listOf(0))).toList()
+
+        assertEquals("the failed resume must not stay RUNNING", TaskRunStatus.FAILED, store.finishedStatus)
+        assertTrue(events.filterIsInstance<AgentEvent.Failed>().isNotEmpty())
     }
 
     private class RecordingTool(
@@ -158,19 +192,19 @@ class AgentOrchestratorResumeTest {
         val recordedSteps = linkedMapOf<Int, Observation>()
         var finishedTaskId: Long? = null
         var finishedStatus: TaskRunStatus? = null
-        var cancelledTaskId: Long? = null
+        var retiredStatus: TaskRunStatus? = null
 
         override suspend fun start(
             request: String,
             objective: String,
-            successCriteria: List<String>,
             plan: Plan,
-            context: List<TaskContextTurn>,
             startedAt: Long,
             now: Long,
         ): Long = 1L
 
         override suspend fun replacePlan(taskId: Long, plan: Plan, now: Long) = Unit
+
+        override suspend fun recordStepStart(taskId: Long, stepIndex: Int, now: Long) = Unit
 
         override suspend fun recordStep(taskId: Long, stepIndex: Int, observation: Observation, now: Long) {
             recordedSteps[stepIndex] = observation
@@ -189,11 +223,9 @@ class AgentOrchestratorResumeTest {
             finishedStatus = status
         }
 
-        override suspend fun cancel(taskId: Long, now: Long) {
-            cancelledTaskId = taskId
+        override suspend fun retire(taskId: Long, status: TaskRunStatus, now: Long) {
+            retiredStatus = status
         }
-
-        override suspend fun discard(taskId: Long, now: Long) = Unit
 
         override suspend fun findInterrupted(): TaskCheckpoint? = null
     }

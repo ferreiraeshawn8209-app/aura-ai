@@ -15,23 +15,27 @@ import javax.inject.Singleton
  * Saves the state of a running chat task in the existing `task_history` table.
  *
  * One row is the task: its request, the understanding, the plan, the completed step indexes and
- * the conversation that led to it. Progress is written after every step, so a process kill leaves
- * a row that says exactly what already happened.
+ * their observations. Progress is written after every step, so a process kill leaves a row that
+ * says exactly what already happened.
  */
 interface TaskCheckpointStore {
-    /** Create the row for a new run and retire any older unfinished row. */
+    /** Create the row for a new run. Any older unfinished row is retired first. */
     suspend fun start(
         request: String,
         objective: String,
-        successCriteria: List<String>,
         plan: Plan,
-        context: List<TaskContextTurn>,
         startedAt: Long,
         now: Long = System.currentTimeMillis(),
     ): Long
 
     /** Save the plan of a new attempt. */
     suspend fun replacePlan(taskId: Long, plan: Plan, now: Long = System.currentTimeMillis())
+
+    /**
+     * Mark the step that is about to run. If the process dies mid-step, the saved index proves the
+     * action may already have happened, so resume reports it instead of repeating it.
+     */
+    suspend fun recordStepStart(taskId: Long, stepIndex: Int, now: Long = System.currentTimeMillis())
 
     /** Record one finished step. Repeated calls for the same index are ignored. */
     suspend fun recordStep(
@@ -41,6 +45,7 @@ interface TaskCheckpointStore {
         now: Long = System.currentTimeMillis(),
     )
 
+    /** Close the run. Only [TaskRunStatus.RUNNING] rows are ever offered for resume. */
     suspend fun finish(
         taskId: Long,
         status: TaskRunStatus,
@@ -51,11 +56,12 @@ interface TaskCheckpointStore {
         now: Long = System.currentTimeMillis(),
     )
 
-    /** The owner stopped the run: it must not be offered for resume. */
-    suspend fun cancel(taskId: Long, now: Long = System.currentTimeMillis())
-
-    /** The owner dismissed the resume offer. */
-    suspend fun discard(taskId: Long, now: Long = System.currentTimeMillis())
+    /**
+     * End the run for good without a result: [TaskRunStatus.CANCELLED] when the owner stopped it,
+     * [TaskRunStatus.DISCARDED] when the owner dropped the resume offer. The row stays in history
+     * but is never offered again.
+     */
+    suspend fun retire(taskId: Long, status: TaskRunStatus, now: Long = System.currentTimeMillis())
 
     /** The newest run that started and never finished, if any. */
     suspend fun findInterrupted(): TaskCheckpoint?
@@ -70,13 +76,14 @@ class RoomTaskCheckpointStore @Inject constructor(
     override suspend fun start(
         request: String,
         objective: String,
-        successCriteria: List<String>,
         plan: Plan,
-        context: List<TaskContextTurn>,
         startedAt: Long,
         now: Long,
     ): Long {
-        val id = dao.insert(
+        // Retire first: if the process dies between these two statements, no row claims to be
+        // running, so nothing is offered. Two RUNNING rows would let an old run surface later.
+        dao.retireRunning(now)
+        return dao.insert(
             TaskHistoryEntity(
                 request = request,
                 planJson = encodePlan(plan),
@@ -90,17 +97,17 @@ class RoomTaskCheckpointStore @Inject constructor(
                 status = TaskRunStatus.RUNNING.name,
                 currentStepIndex = -1,
                 completedStepsJson = encodeInts(emptyList()),
-                contextJson = encodeContext(context),
                 updatedAt = now,
             ),
         )
-        // Only one unfinished task is offered at a time; an older one is retired, not deleted.
-        dao.cancelOtherRunning(keepId = id, now = now)
-        return id
     }
 
     override suspend fun replacePlan(taskId: Long, plan: Plan, now: Long) {
         dao.updatePlan(taskId, encodePlan(plan), now)
+    }
+
+    override suspend fun recordStepStart(taskId: Long, stepIndex: Int, now: Long) {
+        dao.saveStepStart(taskId, stepIndex, now)
     }
 
     override suspend fun recordStep(taskId: Long, stepIndex: Int, observation: Observation, now: Long) {
@@ -133,34 +140,31 @@ class RoomTaskCheckpointStore @Inject constructor(
             outcomeJson = transcript.take(8000),
             outcome = outcome,
             currentStepIndex = completedStepIndexes.maxOrNull() ?: -1,
-            completedStepsJson = encodeInts(completedStepIndexes.distinct().sorted()),
+            completedStepsJson = encodeInts(completedStepIndexes),
             updatedAt = now,
             finishedAt = now,
         )
     }
 
-    override suspend fun cancel(taskId: Long, now: Long) {
-        dao.updateStatus(taskId, TaskRunStatus.CANCELLED.name, now)
-    }
-
-    override suspend fun discard(taskId: Long, now: Long) {
-        dao.updateStatus(taskId, TaskRunStatus.DISCARDED.name, now)
+    override suspend fun retire(taskId: Long, status: TaskRunStatus, now: Long) {
+        check(status != TaskRunStatus.RUNNING) { "A retired run cannot go back to RUNNING." }
+        dao.retire(taskId, status.name, now)
     }
 
     override suspend fun findInterrupted(): TaskCheckpoint? {
         val row = dao.latestWithStatus(TaskRunStatus.RUNNING.name) ?: return null
         val plan = runCatching { json.decodeFromString(Plan.serializer(), row.planJson) }.getOrNull() ?: return null
         if (plan.steps.isEmpty()) return null
-        val objective = row.objective.ifBlank { row.request }
+        val completed = decodeInts(row.completedStepsJson)
         return TaskCheckpoint(
             taskId = row.id,
             request = row.request,
-            objective = objective,
-            successCriteria = listOf("Finish the planned steps and answer the request"),
+            objective = row.objective.ifBlank { row.request },
             plan = plan,
             observations = decodeObservations(row.outcomeJson),
-            completedStepIndexes = decodeInts(row.completedStepsJson),
-            context = decodeContext(row.contextJson),
+            completedStepIndexes = completed,
+            // A step that started but never saved its result may have acted already.
+            interruptedStepIndex = row.currentStepIndex.takeIf { it >= 0 && it !in completed },
         )
     }
 
@@ -187,14 +191,4 @@ class RoomTaskCheckpointStore @Inject constructor(
             .removeSuffix("]")
             .split(',')
             .mapNotNull { it.trim().toIntOrNull() }
-
-    private fun encodeContext(context: List<TaskContextTurn>): String =
-        runCatching { json.encodeToString(ListSerializer(TaskContextTurn.serializer()), context) }.getOrDefault("[]")
-
-    private fun decodeContext(raw: String): List<TaskContextTurn> {
-        val parsed: Result<List<TaskContextTurn>> = runCatching {
-            json.decodeFromString(ListSerializer(TaskContextTurn.serializer()), raw)
-        }
-        return parsed.getOrDefault(emptyList())
-    }
 }

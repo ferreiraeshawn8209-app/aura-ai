@@ -2,7 +2,6 @@ package com.aura.ai.agent
 
 import com.aura.ai.agent.task.TaskCheckpoint
 import com.aura.ai.agent.task.TaskCheckpointStore
-import com.aura.ai.agent.task.TaskContextTurn
 import com.aura.ai.agent.tool.ToolRegistry
 import com.aura.ai.data.local.entity.MemoryCategory
 import com.aura.ai.data.local.entity.SkillEntity
@@ -77,7 +76,7 @@ class AgentOrchestrator @Inject constructor(
         val resumedTemperature = replyConfig.temperature / 100.0
         val understanding = Understanding(
             goal = checkpoint.objective.ifBlank { checkpoint.request },
-            successCriteria = checkpoint.successCriteria.ifEmpty { listOf("Address the request") },
+            successCriteria = listOf("Finish the planned steps and answer the request"),
         )
         send(AgentEvent.Phase(AgentPhase.UNDERSTAND, "Continuing the interrupted task"))
         send(AgentEvent.Understood(understanding))
@@ -86,11 +85,23 @@ class AgentOrchestrator @Inject constructor(
 
         val observations = checkpoint.observations.toMutableList()
         try {
+            // A step that had started may already have acted, so it is reported, never repeated.
+            checkpoint.interruptedStepIndex?.let { interrupted ->
+                val observation = Observation(
+                    stepIndex = interrupted,
+                    success = false,
+                    output = "",
+                    error = "The app closed while this step was running. It was not repeated, so check its result before relying on it.",
+                )
+                observations.add(observation)
+                send(AgentEvent.StepObserved(observation))
+            }
             val remaining = checkpoint.remainingSteps()
             if (remaining.isNotEmpty()) {
                 send(AgentEvent.Phase(AgentPhase.EXECUTE, "Running the remaining steps"))
                 for (step in remaining) {
                     send(AgentEvent.StepStarted(step))
+                    checkpoints.recordStepStart(checkpoint.taskId, step.index)
                     val observation = executeStep(step, toolsEnabled = replyConfig.autonomyEnabled)
                     observations.add(observation)
                     checkpoints.recordStep(checkpoint.taskId, step.index, observation)
@@ -151,9 +162,13 @@ class AgentOrchestrator @Inject constructor(
                 )
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            withContext(NonCancellable) { runCatching { checkpoints.cancel(checkpoint.taskId) } }
+            withContext(NonCancellable) {
+                runCatching { checkpoints.retire(checkpoint.taskId, TaskRunStatus.CANCELLED) }
+            }
             throw cancelled
-        } catch (e: AgentException) {
+        } catch (e: Exception) {
+            // A provider or tool error is a failure, not an owner cancellation. Marking it FAILED
+            // keeps it out of the resume offer, which is right: the same call would fail again.
             withContext(NonCancellable) {
                 runCatching {
                     checkpoints.finish(
@@ -463,9 +478,7 @@ class AgentOrchestrator @Inject constructor(
                         activeTaskId = checkpoints.start(
                             request = request,
                             objective = understanding.goal,
-                            successCriteria = understanding.successCriteria,
                             plan = plan,
-                            context = conversationHistory.map { (role, text) -> TaskContextTurn(role, text) },
                             startedAt = startedAt,
                         )
                     }
@@ -478,6 +491,9 @@ class AgentOrchestrator @Inject constructor(
                 val observations = mutableListOf<Observation>()
                 for (step in plan.steps.sortedBy { it.index }) {
                     send(AgentEvent.StepStarted(step))
+                    // Saved before the action runs: if the app dies inside the tool, resume knows
+                    // this step may have acted and must not repeat it.
+                    activeTaskId?.let { id -> checkpoints.recordStepStart(id, step.index) }
                     val obs = executeStep(step, toolsEnabled = cfg.autonomyEnabled)
                     observations.add(obs)
                     activeTaskId?.let { id -> checkpoints.recordStep(id, step.index, obs) }
@@ -591,12 +607,12 @@ class AgentOrchestrator @Inject constructor(
             // The owner stopped the response. The task is not offered for resume: it was ended on
             // purpose, and re-running it later would be a surprise action, not a recovery.
             activeTaskId?.let { id ->
-                withContext(NonCancellable) { runCatching { checkpoints.cancel(id) } }
+                withContext(NonCancellable) { runCatching { checkpoints.retire(id, TaskRunStatus.CANCELLED) } }
             }
             throw cancelled
-        } catch (e: AgentException) {
-            // A model or tool error is a failure, not an owner cancellation. Marking it FAILED keeps
-            // it out of the resume prompt, which is right: the same call would fail again.
+        } catch (e: Exception) {
+            // A provider or tool error is a failure, not an owner cancellation. Marking it FAILED
+            // keeps it out of the resume offer, which is right: the same call would fail again.
             activeTaskId?.let { id ->
                 withContext(NonCancellable) {
                     runCatching {
@@ -889,8 +905,6 @@ class AgentOrchestrator @Inject constructor(
         val procedure = map["procedure"]?.toString() ?: "[]"
         return Triple(name, description, procedure)
     }
-
-    private class AgentException(message: String) : Exception(message)
 
     companion object {
         const val MAX_ATTEMPTS = 3

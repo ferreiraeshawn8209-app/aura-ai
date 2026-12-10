@@ -16,6 +16,7 @@ import com.aura.ai.data.local.dao.MessageDao
 import com.aura.ai.data.local.entity.MessageEntity
 import com.aura.ai.data.local.entity.MessageContextPolicy
 import com.aura.ai.data.local.entity.MessageRole
+import com.aura.ai.data.local.entity.TaskRunStatus
 import com.aura.ai.data.remote.ollama.OllamaRepository
 import com.aura.ai.data.remote.ollama.OllamaResult
 import com.aura.ai.data.settings.SettingsRepository
@@ -301,6 +302,9 @@ class ChatViewModel @Inject constructor(
      * offered; completed, failed, stopped and discarded runs are not.
      */
     private suspend fun refreshInterruptedTask() {
+        // While a run is in flight its own row is RUNNING, so it must not be offered back to the
+        // owner as an interrupted task.
+        if (_state.value.busy) return
         val checkpoint = runCatching { checkpoints.findInterrupted() }.getOrNull()
         interruptedCheckpoint = checkpoint
         _state.update { current ->
@@ -311,9 +315,6 @@ class ChatViewModel @Inject constructor(
                         request = saved.request,
                         objective = saved.objective.ifBlank { saved.request },
                         progress = saved.progressText(),
-                        totalSteps = saved.totalSteps,
-                        completedSteps = saved.completedStepIndexes.distinct()
-                            .count { index -> saved.plan.steps.any { it.index == index } },
                     )
                 },
             )
@@ -376,7 +377,7 @@ class ChatViewModel @Inject constructor(
         interruptedCheckpoint = null
         _state.update { it.copy(interruptedTask = null) }
         viewModelScope.launch {
-            runCatching { checkpoints.discard(checkpoint.taskId) }
+            runCatching { checkpoints.retire(checkpoint.taskId, TaskRunStatus.DISCARDED) }
             refreshInterruptedTask()
         }
     }

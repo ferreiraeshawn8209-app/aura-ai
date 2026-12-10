@@ -3,15 +3,7 @@ package com.aura.ai.agent.task
 import com.aura.ai.agent.Observation
 import com.aura.ai.agent.Plan
 import com.aura.ai.agent.PlanStep
-import com.aura.ai.data.local.entity.TaskRunStatus
 import kotlinx.serialization.Serializable
-
-/** One conversation turn kept with the task so a resumed run has the same context. */
-@Serializable
-data class TaskContextTurn(
-    val role: String,
-    val text: String,
-)
 
 /**
  * Everything needed to continue a chat task from where it stopped.
@@ -26,25 +18,28 @@ data class TaskCheckpoint(
     val taskId: Long,
     val request: String,
     val objective: String,
-    val successCriteria: List<String>,
     val plan: Plan,
     val observations: List<Observation> = emptyList(),
     val completedStepIndexes: List<Int> = emptyList(),
-    val context: List<TaskContextTurn> = emptyList(),
+    /**
+     * The step whose work had started when the app died, if its result was never saved. Its action
+     * may have run, so it is never repeated automatically; the resumed answer says so instead.
+     */
+    val interruptedStepIndex: Int? = null,
 ) {
-    val completedSteps: Set<Int> get() = completedStepIndexes.toSet()
+    /** Steps still owed, in execution order. Finished and interrupted steps are filtered out. */
+    fun remainingSteps(): List<PlanStep> =
+        plan.steps.sortedBy { it.index }
+            .filter { it.index !in completedStepIndexes && it.index != interruptedStepIndex }
 
     val totalSteps: Int get() = plan.steps.size
 
-    /** Steps still owed, in execution order. Completed steps are filtered out here. */
-    fun remainingSteps(): List<PlanStep> =
-        plan.steps.sortedBy { it.index }.filter { it.index !in completedSteps }
-
-    fun hasWorkLeft(): Boolean = remainingSteps().isNotEmpty()
+    /** Finished steps that are still part of the saved plan. */
+    val completedCount: Int get() = plan.steps.count { it.index in completedStepIndexes }
 
     /** Short, honest progress line for the resume card. */
     fun progressText(): String {
-        val done = completedStepIndexes.distinct().count { index -> plan.steps.any { it.index == index } }
+        val done = completedCount
         val total = totalSteps
         val noun = if (total == 1) "step" else "steps"
         return when {
@@ -53,9 +48,5 @@ data class TaskCheckpoint(
             done >= total -> "All $total $noun finished; only the answer was left."
             else -> "$done of $total $noun finished."
         }
-    }
-
-    companion object {
-        fun isResumable(status: TaskRunStatus): Boolean = status == TaskRunStatus.RUNNING
     }
 }

@@ -31,8 +31,6 @@ data class InterruptedTaskUi(
     val request: String,
     val objective: String,
     val progress: String,
-    val totalSteps: Int,
-    val completedSteps: Int,
 )
 
 enum class LocalOllamaConnectionStatus {

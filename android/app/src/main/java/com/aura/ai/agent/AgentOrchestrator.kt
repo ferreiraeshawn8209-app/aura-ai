@@ -1,9 +1,13 @@
 package com.aura.ai.agent
 
+import com.aura.ai.agent.task.TaskCheckpoint
+import com.aura.ai.agent.task.TaskCheckpointStore
+import com.aura.ai.agent.task.TaskContextTurn
 import com.aura.ai.agent.tool.ToolRegistry
 import com.aura.ai.data.local.entity.MemoryCategory
 import com.aura.ai.data.local.entity.SkillEntity
 import com.aura.ai.data.local.entity.TaskOutcome
+import com.aura.ai.data.local.entity.TaskRunStatus
 import com.aura.ai.data.remote.ProviderChatRouter
 import com.aura.ai.data.repository.MemoryRepository
 import com.aura.ai.data.repository.ResearchKnowledgeRepository
@@ -15,6 +19,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -40,6 +46,7 @@ class AgentOrchestrator @Inject constructor(
     private val learning: LearningEngine,
     private val json: Json,
     private val emergencyStop: EmergencyStopController,
+    private val checkpoints: TaskCheckpointStore,
 ) {
     fun run(
         request: String,
@@ -50,6 +57,118 @@ class AgentOrchestrator @Inject constructor(
         request: String,
         conversationHistory: List<Pair<String, String>> = emptyList(),
     ): Flow<AgentEvent> = runInternal(request, conversationHistory, voiceMode = true)
+
+    /**
+     * Continue a task that started before the app was closed, from the last saved step.
+     *
+     * A step whose index was already recorded is filtered out before anything runs, so a resumed
+     * task never repeats an action the phone already completed. The answer is built from the saved
+     * observations plus the results of the steps that are still owed.
+     */
+    fun resume(checkpoint: TaskCheckpoint, voiceMode: Boolean = false): Flow<AgentEvent> = channelFlow {
+        val replyConfig = settings.settings.first()
+        // The stop phrase outranks recovery: a latched stop means Aura does nothing, and the task
+        // stays on disk so the owner can still resume it after clearing the stop.
+        if (replyConfig.emergencyStopEngaged) {
+            send(AgentEvent.Answer(EmergencyStopPhrase.STOPPED_NOTICE))
+            return@channelFlow
+        }
+        val resumedAt = System.currentTimeMillis()
+        val resumedTemperature = replyConfig.temperature / 100.0
+        val understanding = Understanding(
+            goal = checkpoint.objective.ifBlank { checkpoint.request },
+            successCriteria = checkpoint.successCriteria.ifEmpty { listOf("Address the request") },
+        )
+        send(AgentEvent.Phase(AgentPhase.UNDERSTAND, "Continuing the interrupted task"))
+        send(AgentEvent.Understood(understanding))
+        send(AgentEvent.Phase(AgentPhase.PLAN, "Continuing from the last finished step"))
+        send(AgentEvent.Planned(checkpoint.plan, reusedSkill = false))
+
+        val observations = checkpoint.observations.toMutableList()
+        try {
+            val remaining = checkpoint.remainingSteps()
+            if (remaining.isNotEmpty()) {
+                send(AgentEvent.Phase(AgentPhase.EXECUTE, "Running the remaining steps"))
+                for (step in remaining) {
+                    send(AgentEvent.StepStarted(step))
+                    val observation = executeStep(step, toolsEnabled = replyConfig.autonomyEnabled)
+                    observations.add(observation)
+                    checkpoints.recordStep(checkpoint.taskId, step.index, observation)
+                    send(AgentEvent.StepObserved(observation))
+                }
+            }
+            val transcript = buildTranscript(checkpoint.plan, observations)
+            send(AgentEvent.Phase(AgentPhase.EXECUTE, "Composing the answer"))
+            val answer = chatRouter.complete(
+                config = replyConfig,
+                messages = AgentPrompts.synthesize(understanding, transcript, checkpoint.request, replyConfig.directResponseMode),
+                temperature = resumedTemperature,
+                timeoutSeconds = replyConfig.requestTimeoutSeconds,
+                voiceMode = voiceMode,
+                onToken = { token -> send(AgentEvent.Token(token)) },
+                onDiscardPartial = { send(AgentEvent.ResetPartialAnswer) },
+            ).text
+
+            val usedTools = checkpoint.plan.steps.any { it.tool != null }
+            val verdict = if (usedTools) {
+                send(AgentEvent.Phase(AgentPhase.VERIFY, "Checking the work against success criteria"))
+                parseVerdict(
+                    chatRouter.complete(
+                        config = replyConfig,
+                        messages = AgentPrompts.verify(understanding, answer, transcript, replyConfig.directResponseMode),
+                        temperature = resumedTemperature,
+                        timeoutSeconds = replyConfig.requestTimeoutSeconds,
+                    ).text,
+                ).also { send(AgentEvent.Verified(it)) }
+            } else {
+                null
+            }
+            val verified = verdict?.verified ?: true
+            send(AgentEvent.Answer(answer))
+            checkpoints.finish(
+                taskId = checkpoint.taskId,
+                status = if (verified) TaskRunStatus.COMPLETED else TaskRunStatus.FAILED,
+                outcome = if (verified) TaskOutcome.SUCCESS else TaskOutcome.FAILED,
+                transcript = transcript,
+                observations = observations,
+                completedStepIndexes = observations.map { it.stepIndex },
+            )
+            learning.recordRun(
+                request = checkpoint.request,
+                plan = checkpoint.plan,
+                transcript = transcript,
+                outcome = if (verified) TaskOutcome.SUCCESS else TaskOutcome.FAILED,
+                startedAt = resumedAt,
+                skillId = checkpoint.plan.fromSkillId,
+                taskId = checkpoint.taskId,
+            )
+            if (!verified) {
+                send(
+                    AgentEvent.Failed(
+                        "I couldn't fully verify the resumed task. Unmet: " +
+                            verdict?.unmetCriteria?.joinToString("; ").orEmpty(),
+                    ),
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            withContext(NonCancellable) { runCatching { checkpoints.cancel(checkpoint.taskId) } }
+            throw cancelled
+        } catch (e: AgentException) {
+            withContext(NonCancellable) {
+                runCatching {
+                    checkpoints.finish(
+                        taskId = checkpoint.taskId,
+                        status = TaskRunStatus.FAILED,
+                        outcome = TaskOutcome.FAILED,
+                        transcript = e.message.orEmpty(),
+                        observations = observations,
+                        completedStepIndexes = observations.map { it.stepIndex },
+                    )
+                }
+            }
+            send(AgentEvent.Failed(e.message ?: "Agent error"))
+        }
+    }
 
     private fun runInternal(
         request: String,
@@ -124,6 +243,12 @@ class AgentOrchestrator @Inject constructor(
         val temperature = cfg.temperature / 100.0
         val timeout = cfg.requestTimeoutSeconds
         val startedAt = System.currentTimeMillis()
+        // Set when this request starts a multi-step plan, so progress can be saved after every
+        // step and an interrupted run can be offered for resume after a restart.
+        var activeTaskId: Long? = null
+        // Kept outside the try block so the error path can still save what the run reached.
+        var transcript = ""
+        var observationsForFinish: List<Observation> = emptyList()
 
         suspend fun complete(
             messages: List<Pair<String, String>>,
@@ -141,16 +266,16 @@ class AgentOrchestrator @Inject constructor(
                 maxOutputTokens = maxOutputTokens,
                 onToken = { token -> if (streamTokens) send(AgentEvent.Token(token)) },
                 onDiscardPartial = { if (streamTokens) send(AgentEvent.ResetPartialAnswer) },
+                // A provider switch is diagnostics, not part of the answer. It goes out as its
+                // own event so the chat can show one quiet line instead of an EXEC card over the
+                // conversation.
                 onFallback = { failedRoute, nextRoute, reason ->
-                    val hostedNotice = if (nextRoute.isHosted) {
-                        " The request will be sent to a hosted provider and may incur charges."
-                    } else {
-                        ""
-                    }
                     send(
-                        AgentEvent.Phase(
-                            AgentPhase.EXECUTE,
-                            "${failedRoute.displayName} failed: $reason. Trying ${nextRoute.displayName}.$hostedNotice",
+                        AgentEvent.ProviderFallback(
+                            failedProvider = failedRoute.displayName,
+                            nextProvider = nextRoute.displayName,
+                            reason = reason,
+                            hosted = nextRoute.isHosted,
                         ),
                     )
                 },
@@ -313,7 +438,6 @@ class AgentOrchestrator @Inject constructor(
             var verdict: Verdict? = null
             var answer = ""
             var plan = Plan(emptyList())
-            var transcript = ""
 
             while (attempt < MAX_ATTEMPTS) {
                 attempt++
@@ -331,6 +455,24 @@ class AgentOrchestrator @Inject constructor(
 
                 if (planNeedsSpokenActionAcknowledgement(plan) && !acknowledgeBeforeAction()) return@channelFlow
 
+                // Save the task before its first step runs, so a process kill is detectable. A
+                // re-plan replaces the saved plan but keeps the steps already completed.
+                val existingTaskId = activeTaskId
+                if (existingTaskId == null) {
+                    if (plan.steps.isNotEmpty()) {
+                        activeTaskId = checkpoints.start(
+                            request = request,
+                            objective = understanding.goal,
+                            successCriteria = understanding.successCriteria,
+                            plan = plan,
+                            context = conversationHistory.map { (role, text) -> TaskContextTurn(role, text) },
+                            startedAt = startedAt,
+                        )
+                    }
+                } else {
+                    checkpoints.replacePlan(existingTaskId, plan)
+                }
+
                 // ---- PHASE 3: EXECUTE --------------------------------------
                 send(AgentEvent.Phase(AgentPhase.EXECUTE, "Carrying out the plan"))
                 val observations = mutableListOf<Observation>()
@@ -338,9 +480,11 @@ class AgentOrchestrator @Inject constructor(
                     send(AgentEvent.StepStarted(step))
                     val obs = executeStep(step, toolsEnabled = cfg.autonomyEnabled)
                     observations.add(obs)
+                    activeTaskId?.let { id -> checkpoints.recordStep(id, step.index, obs) }
                     send(AgentEvent.StepObserved(obs))
                 }
                 transcript = buildTranscript(plan, observations)
+                observationsForFinish = observations
 
                 // Synthesize the user-facing answer from real observations.
                 send(AgentEvent.Phase(AgentPhase.EXECUTE, "Composing the answer"))
@@ -350,6 +494,16 @@ class AgentOrchestrator @Inject constructor(
                 // skill-distillation model calls. Keep verification for plans that used tools.
                 if (plan.steps.none { it.tool != null }) {
                     send(AgentEvent.Answer(answer))
+                    activeTaskId?.let { id ->
+                        checkpoints.finish(
+                            taskId = id,
+                            status = TaskRunStatus.COMPLETED,
+                            outcome = TaskOutcome.SUCCESS,
+                            transcript = transcript,
+                            observations = observations,
+                            completedStepIndexes = observations.map { it.stepIndex },
+                        )
+                    }
                     return@channelFlow
                 }
 
@@ -369,6 +523,16 @@ class AgentOrchestrator @Inject constructor(
 
             val success = verdict?.verified == true
             send(AgentEvent.Answer(answer))
+            activeTaskId?.let { id ->
+                checkpoints.finish(
+                    taskId = id,
+                    status = if (success) TaskRunStatus.COMPLETED else TaskRunStatus.FAILED,
+                    outcome = if (success) TaskOutcome.SUCCESS else TaskOutcome.FAILED,
+                    transcript = transcript,
+                    observations = observationsForFinish,
+                    completedStepIndexes = observationsForFinish.map { it.stepIndex },
+                )
+            }
 
             // ---- PHASE 5: LEARN --------------------------------------------
             send(AgentEvent.Phase(AgentPhase.LEARN, "Updating memory and skills"))
@@ -412,6 +576,7 @@ class AgentOrchestrator @Inject constructor(
                 outcome = if (success) TaskOutcome.SUCCESS else TaskOutcome.FAILED,
                 startedAt = startedAt,
                 skillId = priorSkill?.id,
+                taskId = activeTaskId,
             )
 
             if (!success) {
@@ -422,7 +587,30 @@ class AgentOrchestrator @Inject constructor(
                     ),
                 )
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // The owner stopped the response. The task is not offered for resume: it was ended on
+            // purpose, and re-running it later would be a surprise action, not a recovery.
+            activeTaskId?.let { id ->
+                withContext(NonCancellable) { runCatching { checkpoints.cancel(id) } }
+            }
+            throw cancelled
         } catch (e: AgentException) {
+            // A model or tool error is a failure, not an owner cancellation. Marking it FAILED keeps
+            // it out of the resume prompt, which is right: the same call would fail again.
+            activeTaskId?.let { id ->
+                withContext(NonCancellable) {
+                    runCatching {
+                        checkpoints.finish(
+                            taskId = id,
+                            status = TaskRunStatus.FAILED,
+                            outcome = TaskOutcome.FAILED,
+                            transcript = transcript.ifBlank { e.message.orEmpty() },
+                            observations = observationsForFinish,
+                            completedStepIndexes = observationsForFinish.map { it.stepIndex },
+                        )
+                    }
+                }
+            }
             send(AgentEvent.Failed(e.message ?: "Agent error"))
         }
     }

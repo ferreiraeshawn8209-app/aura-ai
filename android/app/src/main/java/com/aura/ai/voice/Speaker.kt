@@ -67,6 +67,7 @@ class Speaker @Inject constructor(
     private val speechScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var selectedVoiceId = ""
+    private var selectedNativeVoiceUnavailable = false
     private var speechRatePercent = 94
     private var speechPitchPercent = 88
     @Volatile private var speechGeneration = 0
@@ -75,6 +76,8 @@ class Speaker @Inject constructor(
     private var mediaPlayer: MediaPlayer? = null
     private var activePlayback: CompletableDeferred<Unit>? = null
     @Volatile private var currentSpeechText = ""
+    /** Set when the phone voice read a reply that the selected network voice could not. */
+    @Volatile private var phoneVoiceFallbackUsed = false
 
     fun init() {
         if (ready || initializationResult?.isActive == true) return
@@ -143,10 +146,14 @@ class Speaker @Inject constructor(
 
     fun selectVoice(voiceId: String) {
         selectedVoiceId = voiceId
+        selectedNativeVoiceUnavailable = false
         _error.value = null
         if (voiceId.startsWith(ELEVENLABS_VOICE_PREFIX)) return
         applySelectedVoice()
     }
+
+    /** True when the selected voice must be synthesized by the configured network provider. */
+    fun usesNetworkVoice(): Boolean = selectedVoiceId.startsWith(ELEVENLABS_VOICE_PREFIX)
 
     fun setSpeechRate(percent: Int) {
         speechRatePercent = percent.coerceIn(50, 150)
@@ -197,29 +204,27 @@ class Speaker @Inject constructor(
     }
 
     private fun applySelectedVoice() {
-        if (selectedVoiceId.startsWith(ELEVENLABS_VOICE_PREFIX)) return
+        if (selectedVoiceId.startsWith(ELEVENLABS_VOICE_PREFIX)) {
+            selectedNativeVoiceUnavailable = false
+            return
+        }
         val engine = tts ?: return
-        val selected = engine.voices.orEmpty().firstOrNull { it.name == selectedVoiceId }
-        if (selected != null) {
-            engine.voice = selected
-        } else {
-            selectedVoiceId = ""
-            val available = engine.voices.orEmpty()
-            val englishMaleVoice = available.firstOrNull {
-                it.locale.language.equals(Locale.ENGLISH.language, ignoreCase = true) && isLikelyMale(it) &&
-                    !it.isNetworkConnectionRequired
-            } ?: available.firstOrNull {
-                it.locale.language.equals(Locale.ENGLISH.language, ignoreCase = true) && isLikelyMale(it)
+        val available = engine.voices.orEmpty()
+        when (val selection = NativeVoiceSelectionPolicy.resolve(selectedVoiceId, available.map { it.name }.toSet())) {
+            NativeVoiceSelectionPolicy.Result.SystemDefault -> {
+                selectedNativeVoiceUnavailable = false
+                engine.language = Locale.getDefault()
             }
-            val localLanguageVoice = available.firstOrNull {
-                it.locale.language == Locale.getDefault().language &&
-                    !it.isNetworkConnectionRequired && isLikelyMale(it)
-            } ?: available.firstOrNull {
-                it.locale.language == Locale.getDefault().language && !it.isNetworkConnectionRequired
-            } ?: available.firstOrNull { !it.isNetworkConnectionRequired && isLikelyMale(it) }
-            val defaultVoice = englishMaleVoice ?: localLanguageVoice
-            if (defaultVoice != null) engine.voice = defaultVoice
-            else engine.language = Locale.getDefault()
+            is NativeVoiceSelectionPolicy.Result.Available -> {
+                selectedNativeVoiceUnavailable = false
+                available.firstOrNull { it.name == selection.voiceId }?.let { engine.voice = it }
+            }
+            is NativeVoiceSelectionPolicy.Result.Unavailable -> {
+                selectedNativeVoiceUnavailable = true
+                _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(
+                    "The saved phone voice is unavailable on this device",
+                )
+            }
         }
     }
 
@@ -231,18 +236,29 @@ class Speaker @Inject constructor(
     fun speak(text: String) {
         val spokenText = SpeechTextFormatter.clean(text)
         if (spokenText.isBlank()) return
+        phoneVoiceFallbackUsed = false
         if (selectedVoiceId.startsWith(ELEVENLABS_VOICE_PREFIX)) {
             val generation = ++speechGeneration
             customSpeechJob?.cancel()
             customSpeechJob = speechScope.launch {
-                if (!speakElevenLabsAndWait(spokenText, 90_000, generation) && generation == speechGeneration) {
-                    _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(_error.value)
+                if (speakElevenLabsAndWait(spokenText, 90_000, generation)) return@launch
+                if (generation != speechGeneration) return@launch
+                // A rejected key or a provider fault must not leave the owner with a silent
+                // reply. The phone's own engine reads the same words, and the switch is noted.
+                if (awaitNativeReady()) {
+                    speakNative(spokenText)
+                    if (_error.value == null) phoneVoiceFallbackUsed = true
+                } else {
+                    _error.value = SpeechOutputFallbackPolicy.bothVoicesFailed()
                 }
             }
             return
         }
         speakNativeWhenReady(spokenText)
     }
+
+    /** True when the last reply fell back from the selected voice to the phone voice. */
+    fun usedPhoneVoiceFallback(): Boolean = phoneVoiceFallbackUsed
 
     private fun speakNativeWhenReady(text: String) {
         init()
@@ -280,6 +296,12 @@ class Speaker @Inject constructor(
 
     private fun speakNative(text: String) {
         if (!ready || text.isBlank()) return
+        if (selectedNativeVoiceUnavailable) {
+            _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(
+                "The saved phone voice is unavailable on this device",
+            )
+            return
+        }
         _error.value = null
         val utteranceId = UUID.randomUUID().toString()
         nativeSpeechPlayback.begin(utteranceId, text)
@@ -301,14 +323,21 @@ class Speaker @Inject constructor(
         val spokenText = SpeechTextFormatter.clean(text)
         if (spokenText.isBlank()) return false
         init()
+        phoneVoiceFallbackUsed = false
         if (selectedVoiceId.startsWith(ELEVENLABS_VOICE_PREFIX)) {
             _error.value = null
             val generation = ++speechGeneration
             customSpeechJob?.cancel()
             if (speakElevenLabsAndWait(spokenText, timeoutMs, generation)) return true
-            if (generation == speechGeneration) {
-                _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(_error.value)
+            if (generation != speechGeneration) return false
+            // Never leave a reply silent because the selected voice cannot reach its provider.
+            // The phone's engine reads the same words and the change is reported once.
+            if (speakNativeAndWait(spokenText, timeoutMs, queue)) {
+                phoneVoiceFallbackUsed = true
+                _error.value = null
+                return true
             }
+            _error.value = SpeechOutputFallbackPolicy.bothVoicesFailed()
             return false
         }
         return speakNativeAndWait(spokenText, timeoutMs, queue)
@@ -320,11 +349,23 @@ class Speaker @Inject constructor(
         queue: Boolean,
     ): Boolean {
         if (text.isBlank()) return false
+        if (selectedNativeVoiceUnavailable) {
+            _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(
+                "The saved phone voice is unavailable on this device",
+            )
+            return false
+        }
         _error.value = null
         if (!awaitNativeReady()) {
             if (_error.value.isNullOrBlank()) {
                 _error.value = "Android's installed text-to-speech engine did not become ready. Check the phone's Text-to-speech output settings."
             }
+            return false
+        }
+        if (selectedNativeVoiceUnavailable) {
+            _error.value = SpeechOutputFallbackPolicy.selectedVoiceFailure(
+                "The saved phone voice is unavailable on this device",
+            )
             return false
         }
 
@@ -566,9 +607,6 @@ class Speaker @Inject constructor(
         recentSpeechEchoReference.playbackStopped(currentSpeechText)
         currentSpeechText = ""
     }
-
-    private fun isLikelyMale(voice: android.speech.tts.Voice): Boolean =
-        SpeechVoiceGenderPolicy.classify(voice.name, featureHints = voice.features) == "male"
 
     private fun voiceGenderLabel(voiceName: String, featureHints: Set<String> = emptySet()): String =
         SpeechVoiceGenderPolicy.label(voiceName, featureHints)

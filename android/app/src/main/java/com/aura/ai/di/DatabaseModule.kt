@@ -9,6 +9,7 @@ import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
+import com.aura.ai.data.local.TaskRecoveryMigration13To14
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
 import com.aura.ai.data.local.dao.AutonomousMissionDao
 import com.aura.ai.data.local.dao.AutonomousWorkDao
@@ -54,6 +55,7 @@ object DatabaseModule {
         ObjectiveGapDerivedMigration10To11(),
         SelfDevelopmentRunMigration11To12(),
         MemoryProvenanceMigration12To13(),
+        TaskRecoveryMigration13To14(),
     )
 
     @Singleton

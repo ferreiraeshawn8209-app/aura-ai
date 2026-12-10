@@ -1,3 +1,133 @@
+## 2026-12-10 — device validation of the recovery build: migration and stop pass, resume blocked
+
+**Build.** `./gradlew :app:assembleDebug` after deleting the old APK → BUILD SUCCESSFUL, `APK_EXIT=0`.
+`android/app/build/outputs/apk/debug/app-debug.apk`, 106,050,921 bytes, 2026-12-10 04:34:37,
+SHA-256 `9f882069ea69c9dc4774a97225ce1929dba46b586bcf89b0f363c5e64181c049`. The dex contains
+`Interrupted task` and `Continuing from the last finished step`, so the recovery code is in the
+installed build.
+
+**Tests.** `:app:testDebugUnitTest` on `AgentOrchestratorResumeTest`, `TaskCheckpointTest` and
+`DatabaseMigrationSequenceTest` → BUILD SUCCESSFUL, `MIG_EXIT=0`; 3 + 6 + 6 = **15 tests, 0
+failures, 0 errors, 0 skipped**. The earlier full run of the same day: 239 suites / 1256 tests / 0
+failures / 2 skipped.
+
+**Install.** Data backed up first to `/tmp/aura-backup-20261210/appdata-before-schema14.tar`
+(10,518,528 bytes). `adb install -r` → `Success`. `firstInstallTime` stayed 2026-10-30 01:25:43 and
+`lastUpdateTime` became 2026-12-10 04:47:35, so the app updated in place and kept its data.
+
+**Migration 13 → 14: PASS on the device.** Before the install the database reported
+`user_version 13` with the eight old `task_history` columns and 5 rows. After the first launch it
+reported `user_version 14` with `objective`, `status`, `currentStepIndex`, `completedStepsJson`,
+`contextJson` and `updatedAt` added, and all 5 old rows read `COMPLETED` with
+`currentStepIndex = -1`, so none is offered for resume.
+
+**STOP KULTURE AURA: PASS.** Typed in chat, it answered "Stopped. Aura stays off until you clear the
+emergency stop in Settings." After `am force-stop` and a relaunch, the phrase "hello" was refused
+with "Aura is stopped. The emergency stop is still engaged, so clear it in Settings before
+asking…". The stop was then cleared in Settings and the button disappeared.
+
+**D2 note seen, audio not heard.** Twice the chat showed the quiet line "The selected voice could
+not speak, so the phone's voice read the reply." That is the fallback path running on the phone. No
+one listened to the phone, so audible speech is still unproven.
+
+**Resume and Discard: BLOCKED, not tested.** Two planner requests ("battery level, then demo
+Bitcoin and Ethereum prices" and "battery level, then read https://example.com") never left the
+UNDERSTAND/PLAN phase: the screen stayed on "Interpreting your request" / "Devising a plan" for
+more than 9 minutes each, and no `task_history` row was created, so no resume card could appear.
+The saved request timeout is 533 s. The provider is the Groq base URL with model
+`qwen/qwen3.8-27b`; short replies do answer ("I can't eat, but I'm ready to help…"), so the hang is
+in the long planner prompt, not in the network. Because `checkpoints.start` runs only after the plan
+returns, the interruption test cannot start until the planner answers.
+
+**Not verified.** Resume, the completed-step count on the card, Discard, and the no-repeat rule on
+the phone. Nothing was heard through the speaker. The planner hang is a separate defect from the
+recovery code and needs its own fix.
+
+
+## 2026-12-10 — restart recovery for interrupted chat tasks
+
+**Task.** Persist the plan and the completed step index of a running chat task in `task_history`,
+and offer resume from the chat screen after the app reopens.
+
+**Design.** The existing `task_history` table was extended; no second task store was added. Schema
+14 adds `objective`, `status`, `currentStepIndex`, `completedStepsJson`, `contextJson` and
+`updatedAt` through `TaskRecoveryMigration13To14`. A new `status` column is separate from the
+learning `outcome` enum, and old rows default to `COMPLETED`, so they are never offered for resume.
+While a run is `RUNNING`, `outcomeJson` holds the step observations; the transcript replaces it
+when the run finishes, which is what learning reads. `dao.saveStepProgress` writes the step index,
+the observation and the timestamp in one statement, so a kill cannot mark a step finished without
+its result.
+
+`TaskCheckpoint` / `TaskCheckpointStore` hold the request, objective, success criteria, plan,
+observations, completed indexes and the conversation context. The planner path in
+`AgentOrchestrator` starts the row before the first step and records every finished step; a
+completed, failed or owner-stopped run is finished or cancelled, so only a real interruption stays
+resumable. `resume()` filters completed indexes out before execution and composes the answer from
+the saved observations plus the remaining steps. `ChatViewModel` offers the newest unfinished row
+as an `InterruptedTaskUi` card above the transcript with Resume and Discard; Discard retires the
+row instead of deleting it. A latched `STOP KULTURE AURA` still outranks recovery.
+
+**Changed files.** `agent/task/TaskCheckpoint.kt`, `agent/task/TaskCheckpointStore.kt`,
+`di/TaskRecoveryModule.kt`, `data/local/TaskRecoveryMigration13To14.kt`, `TaskHistoryEntity.kt`,
+`TaskHistoryDao.kt`, `T1000Database.kt`, `di/DatabaseModule.kt`, `AgentOrchestrator.kt`,
+`LearningEngine.kt`, `ChatViewModel.kt`, `ChatUiState.kt`, `ChatScreen.kt`;
+tests `AgentOrchestratorResumeTest`, `agent/task/TaskCheckpointTest`, `ChatViewModelTest`,
+`DatabaseMigrationTest`, `DatabaseMigrationSequenceTest`, `CapabilityBaselineUpgradeTest`,
+`SelfDevelopmentRunMigrationTest`.
+
+**Checks run.** `./gradlew :app:testDebugUnitTest --tests
+"com.aura.ai.agent.AgentOrchestratorResumeTest" --tests "com.aura.ai.agent.task.TaskCheckpointTest"
+--tests "com.aura.ai.di.DatabaseMigrationSequenceTest"` — BUILD SUCCESSFUL, `EXIT=0`; 3 + 6 + 6
+tests, 0 failures, 0 errors, 0 skipped. The earlier full module run for this milestone passed 239
+suites / 1254 tests / 0 failures / 2 skipped; it was not rerun for this change.
+
+**Not verified.** No phone was connected, so no real force-stop-and-reopen test of the resume card
+was run. The routing path is device-verified only for the older memory build. The APK from
+`assembleDebug` on 2026-12-10 (SHA-256 `cef9c738…`) contains this code but is not installed.
+
+**Next.** With owner approval, install the APK, start a multi-step request, kill the app during a
+step, reopen it, and confirm the resume card shows the correct finished step count and that the
+resumed run never repeats a completed step. Then run D1 and D2 device checks.
+
+
+## 2026-12-10 — D2: the phone voice speaks a reply when the selected voice fails
+
+**Task.** Defect D2 from the Honor device validation: hands-free replies were text only because
+ElevenLabs rejected the stored key, and the speech error was drawn over the transcript.
+
+**Change.** `Speaker` keeps the owner's selected voice first. If ElevenLabs synthesis fails (a
+rejected key, a timeout or a network fault), the same reply is now spoken with Android's installed
+text-to-speech engine, so hands-free output is audible again; `usedPhoneVoiceFallback()` reports
+the switch. `SpeechOutputFallbackPolicy.phoneVoiceFallback()` and `bothVoicesFailed()` hold the
+short texts, and the provider's own error text is never put in the conversation.
+`ChatViewModel` writes the outcome to a new `ChatUiState.speechNote` quiet line (no card, no
+bubble) and no longer mirrors `speaker.error` into a banner. `ChatScreen` dropped the `speechError`
+banner effect and renders `speechNote` as one small grey line under the model label. Provider
+detail stays in Aura Settings (`SettingsViewModel.speechError`) and in the read-only "Test key"
+check, where the key is managed.
+
+**Changed files.** `android/app/src/main/java/com/aura/ai/voice/Speaker.kt`,
+`.../voice/SpeechOutputFallbackPolicy.kt`, `.../ui/chat/ChatUiState.kt`,
+`.../ui/chat/ChatViewModel.kt`, `.../ui/chat/ChatScreen.kt`;
+tests `android/app/src/test/java/com/aura/ai/voice/SpeechOutputFallbackPolicyTest.kt` and
+`.../ui/chat/ChatViewModelTest.kt`.
+
+**Checks run.** `./gradlew :app:testDebugUnitTest --tests "com.aura.ai.voice.SpeechOutputFallbackPolicyTest"
+--tests "com.aura.ai.ui.chat.ChatViewModelTest"` — BUILD SUCCESSFUL, `EXIT=0`; 4 + 24 tests,
+0 failures, 0 errors, 0 skipped. The full module suite was not rerun for this change.
+`./gradlew :app:assembleDebug` — BUILD SUCCESSFUL, `APK_EXIT=0`; `app-debug.apk` 106,315,802
+bytes, 2026-12-10 03:51, SHA-256 `cef9c73881c7831435f20c3cbd33faed5049a8d908a215be83fea0836ca08125`.
+**Not installed.**
+
+**Not verified.** No valid ElevenLabs key was available, so nothing here shows ElevenLabs itself
+speaking; the audible path this change adds is the phone-voice fallback. No phone was connected, so
+D2 was not device-tested. The stored key still needs a valid replacement from the owner.
+
+**Next.** After owner approval of the new APK digest, install it and repeat the hands-free test:
+the reply must be heard, the chat must show no provider error card, and Settings → "Test key" must
+report the key state. Then close D1 and D3 on the device and continue the milestone handover.
+
+
 **Where this build stands — 2026-12-09.**
 
 - **Implemented:** memory provenance, confidence and lifecycle (schema 13 + `MemoryProvenanceMigration12To13`); relevance-ranked recall with usage marking; explicit corrections that retire the old memory as `SUPERSEDED`; duplicate merge and expiry marking; prompt lines that label inferred, uncertain and possibly outdated memories; the unreachable second execution path (`agent/core/AgentPipeline`, its `ToolRegistry`, `AgentModule` and test) removed so `AgentOrchestrator` is the only boundary.

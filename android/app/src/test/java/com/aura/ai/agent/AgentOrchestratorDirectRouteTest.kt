@@ -1,5 +1,6 @@
 package com.aura.ai.agent
 
+import com.aura.ai.agent.task.TaskCheckpointStore
 import com.aura.ai.agent.tool.Tool
 import com.aura.ai.agent.tool.ToolRegistry
 import com.aura.ai.agent.tool.ToolResult
@@ -598,6 +599,7 @@ class AgentOrchestratorDirectRouteTest {
         learning = mock<LearningEngine>(),
         json = Json,
         emergencyStop = EmergencyStopController(settings, mock<Speaker>()),
+        checkpoints = mock<TaskCheckpointStore>(),
         )
     }
 

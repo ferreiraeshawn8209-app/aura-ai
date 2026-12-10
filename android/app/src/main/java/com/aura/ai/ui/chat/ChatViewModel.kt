@@ -9,6 +9,9 @@ import com.aura.ai.agent.AgentScreen
 import com.aura.ai.agent.AgentOrchestrator
 import com.aura.ai.agent.MemoryTeachingCommand
 import com.aura.ai.agent.AgentPhase
+import com.aura.ai.agent.task.TaskCheckpoint
+import com.aura.ai.agent.task.TaskCheckpointStore
+import com.aura.ai.agent.ProviderFallbackPolicy
 import com.aura.ai.data.local.dao.MessageDao
 import com.aura.ai.data.local.entity.MessageEntity
 import com.aura.ai.data.local.entity.MessageContextPolicy
@@ -17,10 +20,12 @@ import com.aura.ai.data.remote.ollama.OllamaRepository
 import com.aura.ai.data.remote.ollama.OllamaResult
 import com.aura.ai.data.settings.SettingsRepository
 import com.aura.ai.data.settings.AiProvider
+import com.aura.ai.data.settings.T1000Settings
 import com.aura.ai.ui.settings.OllamaLocalChatStatusPolicy
 import com.aura.ai.ui.settings.OllamaModelSelectionPolicy
 import com.aura.ai.voice.Speaker
 import com.aura.ai.voice.SpeechEvent
+import com.aura.ai.voice.SpeechOutputFallbackPolicy
 import com.aura.ai.voice.SpeechToText
 import com.aura.ai.voice.HandsFreeTranscriptMerger
 import com.aura.ai.voice.VoiceSpeechSegmenter
@@ -57,13 +62,13 @@ class ChatViewModel @Inject constructor(
     private val messages: MessageDao,
     private val speech: SpeechToText,
     private val speaker: Speaker,
+    private val checkpoints: TaskCheckpointStore,
     @ApplicationContext private val context: Context,
     private val voiceStateManager: VoiceStateManager = VoiceStateManager(),
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
-    val speechError: StateFlow<String?> = speaker.error
     private val navigationChannel = Channel<AgentScreen>(Channel.BUFFERED)
     val navigationRequests = navigationChannel.receiveAsFlow()
     private val refreshLocalOllamaRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -71,8 +76,12 @@ class ChatViewModel @Inject constructor(
     private var runJob: Job? = null
     private var listenJob: Job? = null
 
+    /** The full saved task behind the resume card; the card only shows a short summary. */
+    private var interruptedCheckpoint: TaskCheckpoint? = null
+
     init {
         speaker.init()
+        viewModelScope.launch { refreshInterruptedTask() }
         viewModelScope.launch {
             voiceStateManager.currentState.collect { voiceState ->
                 _state.update { it.copy(voiceState = voiceState) }
@@ -132,45 +141,54 @@ class ChatViewModel @Inject constructor(
                 speaker.selectVoice(s.speechVoiceId)
                 speaker.setSpeechRate(s.speechRatePercent)
                 speaker.setSpeechPitch(s.speechPitchPercent)
-                val routeLabels = mapOf(
-                    AiProvider.OLLAMA to s.selectedModel?.takeIf { it.isNotBlank() }?.let { "PC model · $it" },
-                    AiProvider.OLLAMA_CLOUD to s.ollamaCloudModel
-                        .takeIf { it.isNotBlank() && settings.hasOllamaCloudApiKey() }
-                        ?.let { "Ollama Cloud · $it" },
-                    AiProvider.OPENAI_COMPATIBLE to s.cloudModel
-                        .takeIf { it.isNotBlank() && settings.hasCloudApiKey() }
-                        ?.let { "cloud · $it" },
+                val configuredModels = ProviderFallbackPolicy.configuredModels(
+                    settings = s,
+                    cloudKeyConfigured = settings.hasCloudApiKey(),
+                    ollamaCloudKeyConfigured = settings.hasOllamaCloudApiKey(),
                 )
-                val providerOrder = if (s.automaticProviderFallback) {
-                    listOf(s.aiProvider, AiProvider.OLLAMA, AiProvider.OLLAMA_CLOUD, AiProvider.OPENAI_COMPATIBLE).distinct()
+                val providerOrder = if (s.automaticProviderFallback || s.aiProvider == AiProvider.AUTOMATIC) {
+                    ProviderFallbackPolicy.ordered(s.aiProvider, configuredModels).map { it.provider }
                 } else {
                     listOf(s.aiProvider)
                 }
-                val availableRoute = providerOrder
-                    .mapNotNull { provider -> routeLabels[provider]?.let { provider to it } }
-                    .firstOrNull()
+                val availableRoute = providerOrder.firstNotNullOfOrNull { provider ->
+                    configuredModels[provider]
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { model -> provider to providerLabel(provider, model) }
+                }
                 val ready = availableRoute != null
                 val modelLabel = availableRoute?.let { (provider, label) ->
-                    if (provider == s.aiProvider) label else "Auto fallback · $label"
+                    when {
+                        s.aiProvider == AiProvider.AUTOMATIC -> "Automatic · $label"
+                        provider == s.aiProvider -> label
+                        else -> "Auto fallback · $label"
+                    }
                 }
-                val cloudFallbackConfigured = s.automaticProviderFallback && (
-                    (s.ollamaCloudModel.isNotBlank() && settings.hasOllamaCloudApiKey()) ||
-                        (s.cloudModel.isNotBlank() && settings.hasCloudApiKey())
-                    )
+                val cloudFallbackConfigured = hostedFallbackConfigured(s, configuredModels)
+                // The router records the provider and model that actually answered, so a cloud
+                // fallback is shown as itself instead of being presented as the PC model.
+                val answeredModel = s.lastResponseModel.trim()
+                val answeredProvider = runCatching { AiProvider.valueOf(s.lastResponseProvider) }.getOrNull()
+                val lastResponseLabel = answeredModel.takeIf(String::isNotBlank)?.let { model ->
+                    "Last reply · ${answeredProvider?.let { providerLabel(it, model) } ?: model}"
+                }
                 _state.update {
                     it.copy(
                         modelReady = ready,
                         modelName = modelLabel,
+                        lastResponseLabel = lastResponseLabel,
                         cloudFallbackConfigured = cloudFallbackConfigured,
                         wakeWordEnabled = s.wakeWordEnabled,
                         // Hands-free is a spoken conversation mode. Do not let an
                         // old silent-replies preference leave it listening with
                         // no audible acknowledgement or answer.
                         voiceRepliesEnabled = s.voiceRepliesEnabled || s.wakeWordEnabled,
-                        providerSetupMessage = if (ready) null else if (s.automaticProviderFallback) {
+                        providerSetupMessage = if (ready) null else if (s.automaticProviderFallback || s.aiProvider == AiProvider.AUTOMATIC) {
                             "No model provider is configured. To use a PC model, start Ollama on the PC and refresh Aura’s model list. For automatic cloud fallback, save a cloud model and API key in Aura on this phone."
                         } else when (s.aiProvider) {
+                            AiProvider.AUTOMATIC -> "Automatic routing has no configured cloud model or local Ollama model. Save a provider or connect Ollama in Settings."
                             AiProvider.OLLAMA -> "No PC model is selected. Start Ollama on the PC, then refresh the model list in Settings."
+                            AiProvider.LM_STUDIO -> "LM Studio setup is incomplete. Save its server address and model in Aura Settings."
                             AiProvider.OLLAMA_CLOUD -> "Ollama Cloud setup is incomplete. Save its model and API key in Aura Settings."
                             AiProvider.OPENAI_COMPATIBLE -> "Cloud model setup is incomplete. Save its model and API key in Aura Settings."
                         },
@@ -182,10 +200,14 @@ class ChatViewModel @Inject constructor(
             combine(
                 settings.settings
                     .map { saved ->
-                        val hasCloudFallback = saved.automaticProviderFallback && (
-                            (saved.ollamaCloudModel.isNotBlank() && settings.hasOllamaCloudApiKey()) ||
-                                (saved.cloudModel.isNotBlank() && settings.hasCloudApiKey())
-                            )
+                        val hasCloudFallback = hostedFallbackConfigured(
+                            saved,
+                            ProviderFallbackPolicy.configuredModels(
+                                settings = saved,
+                                cloudKeyConfigured = settings.hasCloudApiKey(),
+                                ollamaCloudKeyConfigured = settings.hasOllamaCloudApiKey(),
+                            ),
+                        )
                         Triple(saved.aiProvider, saved.ollamaBaseUrl, saved.selectedModel) to hasCloudFallback
                     }
                     .distinctUntilChanged(),
@@ -193,7 +215,7 @@ class ChatViewModel @Inject constructor(
             ) { savedRoute, _ -> savedRoute }
                 .collectLatest { (savedRoute, hasCloudFallback) ->
                     val (provider, baseUrl, selectedModel) = savedRoute
-                    if (provider != AiProvider.OLLAMA) {
+                    if (provider != AiProvider.OLLAMA && provider != AiProvider.AUTOMATIC) {
                         _state.update {
                             it.copy(localOllamaConnectionStatus = LocalOllamaConnectionStatus.NOT_SELECTED)
                         }
@@ -213,38 +235,18 @@ class ChatViewModel @Inject constructor(
                     } catch (_: Exception) {
                         null
                     }
+                    // A saved model the PC no longer lists resolves to null. Aura reports that and
+                    // keeps the owner's choice instead of answering with a different model. The only
+                    // value resolve still returns here is the same model under its canonical tag
+                    // (for example qwen3:4b -> qwen3:4b-q4_K_M), so saving it changes the spelling,
+                    // not the model.
                     val installedModels = (result as? OllamaResult.Success)?.value
                     val resolvedModel = installedModels?.let {
                         OllamaModelSelectionPolicy.resolve(it, selectedModel)
                     }
                     if (resolvedModel != null && resolvedModel != selectedModel) {
-                        val previousChoice = selectedModel?.takeIf(String::isNotBlank)
-                            ?: "no model was selected"
-                        val notice = "The PC doesn't list $previousChoice. Aura switched to the installed $resolvedModel model."
-                        _state.update {
-                            it.copy(
-                                modelReady = true,
-                                modelName = "PC model · $resolvedModel",
-                                localOllamaConnectionStatus = LocalOllamaConnectionStatus.CONNECTED,
-                                providerSetupMessage = null,
-                                banner = notice,
-                            )
-                        }
-                        try {
-                            settings.setModel(resolvedModel)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            _state.update {
-                                it.copy(
-                                    modelReady = false,
-                                    modelName = null,
-                                    localOllamaConnectionStatus = LocalOllamaConnectionStatus.MODEL_MISSING,
-                                    providerSetupMessage = "Aura found $resolvedModel on the PC but couldn't save it as the active model: ${error.message ?: "storage error"}",
-                                )
-                            }
-                        }
-                        return@collectLatest
+                        settings.setModel(resolvedModel)
+                        _state.update { it.copy(modelName = providerLabel(AiProvider.OLLAMA, resolvedModel)) }
                     }
                     val status = when (result) {
                         is OllamaResult.Success -> if (
@@ -260,7 +262,11 @@ class ChatViewModel @Inject constructor(
                     val message = when (status) {
                         LocalOllamaConnectionStatus.CONNECTED -> null
                         LocalOllamaConnectionStatus.MODEL_MISSING ->
-                            OllamaLocalChatStatusPolicy.missingModelMessage(baseUrl, selectedModel)
+                            OllamaLocalChatStatusPolicy.missingModelMessage(
+                                baseUrl = baseUrl,
+                                selectedModel = selectedModel,
+                                installedModels = installedModels?.map { it.name }.orEmpty(),
+                            )
                         LocalOllamaConnectionStatus.UNREACHABLE ->
                             "${(result as? OllamaResult.Failure)?.error?.message ?: "Aura could not check Ollama at $baseUrl."} Make sure the PC is on, Aura's Ollama server is running, and both devices are on the same Wi-Fi."
                         else -> null
@@ -289,6 +295,91 @@ class ChatViewModel @Inject constructor(
     }
 
     fun onInputChange(value: String) = _state.update { it.copy(input = value) }
+
+    /**
+     * Offer a task that started before the last app close. Only a run that never finished is
+     * offered; completed, failed, stopped and discarded runs are not.
+     */
+    private suspend fun refreshInterruptedTask() {
+        val checkpoint = runCatching { checkpoints.findInterrupted() }.getOrNull()
+        interruptedCheckpoint = checkpoint
+        _state.update { current ->
+            current.copy(
+                interruptedTask = checkpoint?.let { saved ->
+                    InterruptedTaskUi(
+                        taskId = saved.taskId,
+                        request = saved.request,
+                        objective = saved.objective.ifBlank { saved.request },
+                        progress = saved.progressText(),
+                        totalSteps = saved.totalSteps,
+                        completedSteps = saved.completedStepIndexes.distinct()
+                            .count { index -> saved.plan.steps.any { it.index == index } },
+                    )
+                },
+            )
+        }
+    }
+
+    /** Continue the interrupted task from its last finished step. */
+    fun resumeInterruptedTask() {
+        val checkpoint = interruptedCheckpoint ?: return
+        if (_state.value.busy || !_state.value.historyLoaded) return
+        val assistantId = System.nanoTime()
+        _state.update {
+            it.copy(
+                interruptedTask = null,
+                busy = true,
+                turns = it.turns + ChatTurn(id = assistantId, isUser = false, text = "", streaming = true),
+            )
+        }
+        runJob = viewModelScope.launch {
+            var completed = false
+            try {
+                orchestrator.resume(checkpoint).collect { event -> applyEvent(assistantId, event) }
+                val finalText = _state.value.turns.firstOrNull { it.id == assistantId }?.text.orEmpty()
+                val failed = _state.value.turns.firstOrNull { it.id == assistantId }?.error == true
+                completed = true
+                persistAssistantMessage(finalText, failed = failed)
+            } catch (cancelled: CancellationException) {
+                val partial = _state.value.turns.firstOrNull { it.id == assistantId }?.text.orEmpty()
+                val stopped = partial.takeIf(String::isNotBlank)
+                    ?.plus("\n\nResume stopped. Completed actions are not undone.")
+                    ?: "Resume stopped. Completed actions are not undone."
+                _state.update { current ->
+                    current.copy(
+                        turns = current.turns.map { turn ->
+                            if (turn.id == assistantId) turn.copy(text = stopped, streaming = false, error = false) else turn
+                        },
+                    )
+                }
+                withContext(NonCancellable) {
+                    runCatching { messages.insert(MessageEntity(role = MessageRole.ASSISTANT, content = stopped)) }
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                applyEvent(assistantId, AgentEvent.Failed(error.message ?: "The resumed task stopped before it finished."))
+                val visible = _state.value.turns.firstOrNull { it.id == assistantId }?.text.orEmpty()
+                persistAssistantMessage(visible, failed = true)
+            } finally {
+                rearmWakeWordIfEnabled()
+                _state.update { st ->
+                    st.copy(busy = false, turns = st.turns.map { if (it.id == assistantId) it.copy(streaming = false) else it })
+                }
+                if (completed) refreshInterruptedTask()
+            }
+        }
+    }
+
+    /** The owner does not want this task continued; the saved row is kept but retired. */
+    fun discardInterruptedTask() {
+        val checkpoint = interruptedCheckpoint ?: return
+        interruptedCheckpoint = null
+        _state.update { it.copy(interruptedTask = null) }
+        viewModelScope.launch {
+            runCatching { checkpoints.discard(checkpoint.taskId) }
+            refreshInterruptedTask()
+        }
+    }
 
     fun setWakeWordEnabled(enabled: Boolean) = viewModelScope.launch {
         if (enabled) {
@@ -344,6 +435,8 @@ class ChatViewModel @Inject constructor(
                 turns = it.turns + userTurn + assistantTurn,
                 input = "",
                 busy = true,
+                providerFallbackNote = null,
+                speechNote = null,
             )
         }
 
@@ -366,6 +459,7 @@ class ChatViewModel @Inject constructor(
             it.copy(
                 turns = it.turns + ChatTurn(id = assistantId, isUser = false, text = "", streaming = true),
                 busy = true,
+                speechNote = null,
             )
         }
         startRequest(prompt, history, assistantId, persistUserMessage = false, voiceMode = false)
@@ -375,6 +469,22 @@ class ChatViewModel @Inject constructor(
         .filter { !it.streaming && !it.error && it.text.isNotBlank() }
         .takeLast(MAX_HISTORY_MESSAGES)
         .map { turn -> (if (turn.isUser) "user" else "assistant") to turn.text }
+
+    private fun providerLabel(provider: AiProvider, model: String): String = when (provider) {
+        AiProvider.OLLAMA -> "PC model · $model"
+        AiProvider.LM_STUDIO -> "LM Studio · $model"
+        AiProvider.OLLAMA_CLOUD -> "Ollama Cloud · $model"
+        AiProvider.OPENAI_COMPATIBLE -> "cloud · $model"
+        AiProvider.AUTOMATIC -> "Automatic · $model"
+    }
+
+    private fun hostedFallbackConfigured(
+        settings: T1000Settings,
+        configuredModels: Map<AiProvider, String?>,
+    ): Boolean = settings.automaticProviderFallback && (
+        configuredModels[AiProvider.OLLAMA_CLOUD].orEmpty().isNotBlank() ||
+            configuredModels[AiProvider.OPENAI_COMPATIBLE].orEmpty().isNotBlank()
+        )
 
     private fun startRequest(
         prompt: String,
@@ -441,6 +551,15 @@ class ChatViewModel @Inject constructor(
                     orchestrator.run(prompt, history)
                 }
                 responseFlow.collect { event ->
+                    if (event is AgentEvent.ProviderFallback) {
+                        val hosted = if (event.hosted) " The request will be sent to a hosted provider and may incur charges." else ""
+                        _state.update { current ->
+                            current.copy(
+                                providerFallbackNote =
+                                "${event.failedProvider} did not answer. Using ${event.nextProvider}.$hosted",
+                            )
+                        }
+                    }
                     if (event is AgentEvent.Acknowledgement) {
                         val spoke = try {
                             if (voiceMode) speaker.speakAndWait(event.text) else false
@@ -448,7 +567,7 @@ class ChatViewModel @Inject constructor(
                             event.spoken.cancel(cancelled)
                             throw cancelled
                         } catch (error: Exception) {
-                            _state.update { it.copy(banner = "Aura couldn't speak the action acknowledgement: ${error.message ?: "check speech output settings"}") }
+                            _state.update { it.copy(speechNote = SPEECH_FAILED_NOTE) }
                             false
                         }
                         event.spoken.complete(spoke)
@@ -487,30 +606,19 @@ class ChatViewModel @Inject constructor(
                     }
                     speechQueue?.close()
                     speechJob?.join()
-                    voicePlaybackFailure?.let { failure ->
-                        _state.update { it.copy(banner = "The reply is ready, but Aura couldn't speak it: $failure") }
-                    }
+                    noteSpeechOutcome(completed = voicePlaybackFailure == null)
                 } else if (requestSettings.voiceRepliesEnabled && finalText.isNotBlank()) {
                     // Keep the wake listener stopped until the reply is finished. The
                     // fire-and-forget path restarted it while TTS was still playing,
                     // which let the standby recognizer hear Aura's own voice.
-                    var playbackFailure: String? = null
                     val playbackCompleted = try {
                         speaker.speakAndWait(finalText)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        playbackFailure = error.message
                         false
                     }
-                    if (!playbackCompleted) {
-                        val failure = playbackFailure
-                            ?: runCatching { speaker.error.value }.getOrNull()
-                            ?: "The phone's speech engine did not complete this reply."
-                        _state.update {
-                            it.copy(banner = "The reply is ready, but Aura couldn't speak it: $failure")
-                        }
-                    }
+                    noteSpeechOutcome(completed = playbackCompleted)
                 }
             } catch (cancelled: CancellationException) {
                 speechGeneration += 1
@@ -559,6 +667,8 @@ class ChatViewModel @Inject constructor(
                         turns = st.turns.map { if (it.id == assistantId) it.copy(streaming = false) else it },
                     )
                 }
+                // A run that ended before it finished leaves a resumable row behind.
+                refreshInterruptedTask()
             }
         }
     }
@@ -632,6 +742,9 @@ class ChatViewModel @Inject constructor(
                 )
                 is AgentEvent.NavigateToScreen -> Unit
                 is AgentEvent.Acknowledgement -> Unit
+                // A provider switch is not a conversation step. It is shown as one line above
+                // the transcript, with the reason kept for the Details dialog.
+                is AgentEvent.ProviderFallback -> Unit
                 is AgentEvent.Replan -> addTrace(AgentPhase.PLAN, "Re-planning (attempt ${event.attempt + 1})", TraceStatus.INFO)
                 is AgentEvent.Learned -> addTrace(AgentPhase.LEARN, event.note, TraceStatus.INFO)
                 is AgentEvent.Answer -> turn = turn.copy(
@@ -668,11 +781,11 @@ class ChatViewModel @Inject constructor(
         _state.update { it.copy(listening = true, partialSpeech = "") }
         listenJob?.cancel()
         listenJob = viewModelScope.launch {
+            var bestPartialHypothesis = ""
             try {
                 // stopService() is asynchronous. Do not ask Android's recognizer to
                 // open the mic until Aura's persistent Vosk AudioRecord has closed.
                 WakeWordService.stopAndAwaitMicrophoneRelease(context)
-                var bestPartialHypothesis = ""
                 speech.listen().collect { ev ->
                     when (ev) {
                         is SpeechEvent.Partial -> {
@@ -692,7 +805,13 @@ class ChatViewModel @Inject constructor(
                         }
                         is SpeechEvent.Error -> {
                             _state.update {
-                                it.copy(listening = false, partialSpeech = "", banner = ev.message)
+                                // Preserve the recognizer's last partial hypothesis so a
+                                // failed capture still shows what Aura actually heard.
+                                it.copy(
+                                    listening = false,
+                                    partialSpeech = bestPartialHypothesis,
+                                    banner = ev.message,
+                                )
                             }
                             rearmWakeWordIfEnabled()
                         }
@@ -707,7 +826,7 @@ class ChatViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         listening = false,
-                        partialSpeech = "",
+                        partialSpeech = bestPartialHypothesis,
                         banner = error.message ?: "Aura couldn't open the microphone. Try again.",
                     )
                 }
@@ -739,7 +858,22 @@ class ChatViewModel @Inject constructor(
 
     fun showBanner(message: String) = _state.update { it.copy(banner = message) }
 
+    /**
+     * Speech problems are one quiet line, never a card and never the provider's error text.
+     * The provider detail stays in Voice settings, where the key is managed.
+     */
+    private fun noteSpeechOutcome(completed: Boolean) {
+        val note = when {
+            !completed -> SPEECH_FAILED_NOTE
+            speaker.usedPhoneVoiceFallback() -> SpeechOutputFallbackPolicy.phoneVoiceFallback()
+            else -> null
+        }
+        _state.update { it.copy(speechNote = note) }
+    }
+
     private companion object {
         const val MAX_HISTORY_MESSAGES = 12
+        const val SPEECH_FAILED_NOTE =
+            "Aura couldn't speak this reply. Check Voice output in Aura Settings."
     }
 }

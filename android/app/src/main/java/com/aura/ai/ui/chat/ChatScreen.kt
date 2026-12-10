@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
@@ -97,7 +99,6 @@ fun ChatScreen(
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val speechError by viewModel.speechError.collectAsStateWithLifecycle()
     val modelStatusText = when (state.localOllamaConnectionStatus) {
         LocalOllamaConnectionStatus.CHECKING -> "Checking PC Ollama…"
         LocalOllamaConnectionStatus.CONNECTED -> state.modelName ?: "PC Ollama connected"
@@ -129,6 +130,11 @@ fun ChatScreen(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var historySearchOpen by rememberSaveable { mutableStateOf(false) }
+    var historySearchQuery by rememberSaveable { mutableStateOf("") }
+    val visibleTurns = remember(state.turns, historySearchQuery) {
+        ConversationHistoryPolicy.matchingTurns(state.turns, historySearchQuery)
+    }
     var microphonePermissionGranted by remember(context) {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -249,17 +255,16 @@ fun ChatScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(state.turns.size, state.turns.lastOrNull()?.text) {
-        if (state.turns.isNotEmpty()) listState.animateScrollToItem(state.turns.lastIndex)
+    LaunchedEffect(visibleTurns.size, visibleTurns.lastOrNull()?.text, historySearchQuery) {
+        if (historySearchQuery.isBlank() && visibleTurns.isNotEmpty()) {
+            listState.animateScrollToItem(visibleTurns.lastIndex)
+        }
     }
 
     LaunchedEffect(wakeRequest) {
         if (wakeRequest > 0) viewModel.activateFromWakePhrase(wakeCommand)
     }
 
-    LaunchedEffect(speechError) {
-        speechError?.let(viewModel::showBanner)
-    }
 
     LaunchedEffect(viewModel) {
         viewModel.navigationRequests.collect { screen -> currentOnNavigate(screen) }
@@ -286,6 +291,7 @@ fun ChatScreen(
         TopAppBar(
             title = {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -294,13 +300,25 @@ fun ChatScreen(
                         contentDescription = "Aura robot skull",
                         modifier = Modifier.size(36.dp),
                     )
-                    Column {
-                        Text("Aura AI", style = MaterialTheme.typography.titleLarge)
+                    // The title keeps the remaining width and stays on one line so the
+                    // provider/model line below it is always laid out. The hands-free
+                    // action in `actions` is width-capped, so it cannot squeeze this
+                    // column down to a few pixels (which previously clipped the title
+                    // to "A"/"ur" and pushed the status line out of the app bar).
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Aura AI",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = modelStatusText,
                             style = MaterialTheme.typography.labelMedium,
                             color = modelStatusColor,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -310,25 +328,94 @@ fun ChatScreen(
                 containerColor = MaterialTheme.colorScheme.surface,
             ),
             actions = {
-                TextButton(onClick = {
-                    if (state.wakeWordEnabled) {
-                        pendingHandsFreeEnable = false
-                        waitingForHandsFreeSettingsGrant = false
-                        viewModel.setWakeWordEnabled(false)
-                    } else {
-                        requestHandsFreeStart()
-                    }
-                }) {
+                IconButton(
+                    onClick = {
+                        historySearchOpen = !historySearchOpen
+                        if (!historySearchOpen) historySearchQuery = ""
+                    },
+                    enabled = state.historyLoaded,
+                ) {
+                    Icon(
+                        imageVector = if (historySearchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = if (historySearchOpen) "Close chat search" else "Search saved chat",
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (state.wakeWordEnabled) {
+                            pendingHandsFreeEnable = false
+                            waitingForHandsFreeSettingsGrant = false
+                            viewModel.setWakeWordEnabled(false)
+                        } else {
+                            requestHandsFreeStart()
+                        }
+                    },
+                    modifier = Modifier.widthIn(max = 150.dp),
+                ) {
                     Icon(
                         if (state.wakeWordEnabled) Icons.Filled.Mic else Icons.Filled.MicOff,
                         contentDescription = if (state.wakeWordEnabled) "Turn hands-free off" else "Turn hands-free on",
                         tint = if (state.wakeWordEnabled) MintAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.size(4.dp))
-                    Text(if (state.wakeWordEnabled) "Hands-free ON" else "Turn on hands-free")
+                    Text(
+                        text = if (state.wakeWordEnabled) "Hands-free ON" else "Turn on hands-free",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             },
         )
+
+        if (historySearchOpen) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = historySearchQuery,
+                    onValueChange = { historySearchQuery = it },
+                    modifier = Modifier.weight(1f),
+                    enabled = state.historyLoaded,
+                    singleLine = true,
+                    label = { Text("Search saved chat") },
+                    trailingIcon = if (historySearchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { historySearchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear chat search")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+                TextButton(
+                    onClick = {
+                        val transcript = ConversationHistoryPolicy.transcriptForClipboard(state.turns)
+                        if (transcript.isNotBlank()) {
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("Aura conversation", transcript))
+                            Toast.makeText(context, "Copied conversation", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    enabled = state.turns.any { it.text.isNotBlank() },
+                ) {
+                    Text("Copy all")
+                }
+            }
+            Text(
+                text = if (historySearchQuery.isBlank()) {
+                    "${state.turns.size} saved messages"
+                } else {
+                    "${visibleTurns.size} matching messages"
+                },
+                modifier = Modifier.padding(start = 16.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         Button(
             onClick = requestSpeechInput,
@@ -427,50 +514,127 @@ fun ChatScreen(
             }
         }
 
+        // A problem is reported as one quiet line with a Details option. It used to be a
+        // three-line card in the middle of the screen that covered the conversation.
         state.banner?.let { banner ->
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(8.dp),
             ) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(AmberWarn),
+                    )
                     Text(
                         banner,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (showMicrophoneSettingsAction) {
-                            TextButton(onClick = {
-                                waitingForHandsFreeSettingsGrant = pendingHandsFreeEnable
-                                context.startActivity(
-                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                        data = Uri.fromParts("package", context.packageName, null)
-                                    },
-                                )
-                            }) {
-                                Text("Open Android app settings")
-                            }
+                    if (banner.length > 70) {
+                        TextButton(onClick = { noticeDetails = banner }) { Text("Details") }
+                    }
+                    if (showMicrophoneSettingsAction) {
+                        TextButton(onClick = {
+                            waitingForHandsFreeSettingsGrant = pendingHandsFreeEnable
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                },
+                            )
+                        }) {
+                            Text("Settings")
                         }
-                        if (banner.length > 180) {
-                            TextButton(onClick = { noticeDetails = banner }) {
-                                Text("Details")
-                            }
-                        }
+                    }
+                    IconButton(onClick = viewModel::dismissBanner) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss message", modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
 
-        if (state.turns.isEmpty()) {
-            EmptyState(Modifier.weight(1f))
+        // Provider fallback is diagnostics: one grey line under the model label, no bubble.
+        state.providerFallbackNote?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberWarn,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+        }
+
+        // A speech problem is a quiet status line. It never becomes a card over the
+        // transcript, and the provider's own error text stays in Voice settings.
+        state.speechNote?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            )
+        }
+
+        // A task that started before the app closed waits here until the owner decides. It sits
+        // above the transcript so it is visible without scrolling back through the conversation.
+        state.interruptedTask?.let { task ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("Interrupted task", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        task.objective,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        task.progress,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = viewModel::resumeInterruptedTask,
+                            enabled = !state.busy,
+                        ) { Text("Resume") }
+                        TextButton(
+                            onClick = viewModel::discardInterruptedTask,
+                            enabled = !state.busy,
+                        ) { Text("Discard") }
+                    }
+                }
+            }
+        }
+
+        if (visibleTurns.isEmpty()) {
+            if (historySearchQuery.isNotBlank() && state.turns.isNotEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("No saved messages match that search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                EmptyState(Modifier.weight(1f))
+            }
         } else {
-            val showScrollToLatest by remember(listState, state.turns.size) {
+            val showScrollToLatest by remember(listState, visibleTurns.size) {
                 derivedStateOf {
                     val lastVisibleItem = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    lastVisibleItem < state.turns.lastIndex
+                    lastVisibleItem < visibleTurns.lastIndex
                 }
             }
 
@@ -481,7 +645,7 @@ fun ChatScreen(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(state.turns, key = { it.id }) { turn ->
+                    items(visibleTurns, key = { it.id }) { turn ->
                         MessageBubble(
                             turn,
                             retryEnabled = !state.busy,
@@ -494,7 +658,7 @@ fun ChatScreen(
                 if (showScrollToLatest) {
                     androidx.compose.material3.FloatingActionButton(
                         onClick = {
-                            val lastIndex = state.turns.lastIndex
+                            val lastIndex = visibleTurns.lastIndex
                             if (lastIndex >= 0) {
                                 coroutineScope.launch { listState.animateScrollToItem(lastIndex) }
                             }
@@ -701,9 +865,9 @@ private fun Composer(
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
-            if (listening && partial.isNotBlank()) {
+            if (partial.isNotBlank()) {
                 Text(
-                    partial,
+                    if (listening) partial else "Heard: $partial",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MintAccent,
                     modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),

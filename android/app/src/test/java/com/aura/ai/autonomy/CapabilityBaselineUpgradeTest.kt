@@ -8,6 +8,7 @@ import com.aura.ai.coding.domain.TestResult
 import com.aura.ai.coding.domain.repository.DispatchReadiness
 import com.aura.ai.coding.domain.repository.ICodingRepository
 import com.aura.ai.data.local.MemoryProvenanceMigration12To13
+import com.aura.ai.data.local.TaskRecoveryMigration13To14
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
@@ -103,6 +104,7 @@ class CapabilityBaselineUpgradeTest {
                 ObjectiveGapDerivedMigration10To11(),
                 SelfDevelopmentRunMigration11To12(),
                 MemoryProvenanceMigration12To13(),
+                TaskRecoveryMigration13To14(),
             )
             .build()
         val dao = upgraded.autonomousWorkDao()

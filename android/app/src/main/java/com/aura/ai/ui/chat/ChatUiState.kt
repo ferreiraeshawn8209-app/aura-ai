@@ -22,6 +22,19 @@ data class TraceLine(
 
 enum class TraceStatus { ACTIVE, OK, FAIL, INFO }
 
+/**
+ * A task that started, never finished, and can still be continued. The card is built from the
+ * saved row, so it reports exactly how many steps the phone already completed.
+ */
+data class InterruptedTaskUi(
+    val taskId: Long,
+    val request: String,
+    val objective: String,
+    val progress: String,
+    val totalSteps: Int,
+    val completedSteps: Int,
+)
+
 enum class LocalOllamaConnectionStatus {
     NOT_SELECTED,
     CHECKING,
@@ -51,4 +64,10 @@ data class ChatUiState(
     val voiceRepliesEnabled: Boolean = true,
     val providerSetupMessage: String? = null,
     val banner: String? = null,
+    /** Non-null only while an unfinished task waits for the owner's choice. */
+    val interruptedTask: InterruptedTaskUi? = null,
+    /** One quiet line when the model provider had to switch; never a chat bubble. */
+    val providerFallbackNote: String? = null,
+    /** One quiet line about the last spoken reply. Provider errors stay in Voice settings. */
+    val speechNote: String? = null,
 )

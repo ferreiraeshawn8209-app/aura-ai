@@ -76,8 +76,16 @@ object MemoryRetrieval {
     }
 
     /**
-     * Ranked recall with no empty result for an ordinary sentence. [limit] is a hard bound, and
-     * nothing inactive (superseded, contradicted) can ever be returned.
+     * Ranked recall. [limit] is a hard bound, and nothing inactive (superseded, contradicted) can
+     * ever be returned.
+     *
+     * A memory must share enough of the request's words to be context. Unrelated memories are not
+     * added to fill the remaining slots: the caller marks every returned memory as used, so a
+     * filler raised the rank of a memory that had nothing to do with the question. On the device
+     * this made all five saved memories count as used for one coffee question.
+     *
+     * The only exception is a request with no content words at all ("and what about that?"). Then
+     * nothing can match, so the strongest saved memories are the best available context.
      */
     fun rank(
         memories: List<MemoryEntity>,
@@ -89,9 +97,21 @@ object MemoryRetrieval {
         val active = memories.filter(MemoryQuality::isActive)
         if (active.isEmpty()) return emptyList()
         val queryTokens = tokens(query)
-        val matching = active
+        if (queryTokens.isEmpty()) {
+            // A follow-up such as "and what about that?" carries no topic words of its own. There
+            // is nothing to match, so the strongest saved memories are the best context.
+            return active
+                .sortedWith(
+                    compareByDescending<MemoryEntity> { MemoryQuality.effectiveConfidence(it, now) }
+                        .thenByDescending { it.importance }
+                        .thenByDescending { it.updatedTimestamp }
+                        .thenByDescending { it.id },
+                )
+                .take(limit)
+        }
+        return active
             .map { it to score(it, queryTokens, now) }
-            .filter { it.second > 0 }
+            .filter { (memory, value) -> value > 0 && clearsThreshold(memory, queryTokens, now) }
             .sortedWith(
                 compareByDescending<Pair<MemoryEntity, Int>> { it.second }
                     .thenByDescending { it.first.importance }
@@ -99,18 +119,26 @@ object MemoryRetrieval {
                     .thenByDescending { it.first.id },
             )
             .map { it.first }
-        if (matching.size >= limit) return matching.take(limit)
-        // Fill the remaining slots with the strongest active memories, so a topic-free follow-up
-        // still gets context. Word matches always come first.
-        val fillers = active
-            .filter { candidate -> matching.none { it.id == candidate.id } }
-            .sortedWith(
-                compareByDescending<MemoryEntity> { MemoryQuality.effectiveConfidence(it, now) }
-                    .thenByDescending { it.importance }
-                    .thenByDescending { it.updatedTimestamp },
-            )
-        return (matching + fillers).take(limit)
+            .take(limit)
+    }
+
+    /**
+     * A memory must answer at least [MIN_RELEVANCE_PERCENT] of the request's content words. One
+     * shared word in a long request is a coincidence, not context.
+     */
+    private fun clearsThreshold(
+        memory: MemoryEntity,
+        queryTokens: Set<String>,
+        now: Long,
+    ): Boolean {
+        if (queryTokens.isEmpty()) return false
+        val contentTokens = tokens(memory.content)
+        val matches = queryTokens.count { token ->
+            contentTokens.any { saved -> saved == token || (token.length >= 4 && saved.startsWith(token)) }
+        }
+        return matches * 100 / queryTokens.size >= MIN_RELEVANCE_PERCENT
     }
 
     private const val RECENT_WINDOW_MS = 7L * 24 * 60 * 60 * 1000
+    private const val MIN_RELEVANCE_PERCENT = 25
 }

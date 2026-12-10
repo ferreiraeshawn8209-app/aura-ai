@@ -9,6 +9,7 @@ import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000Database
+import com.aura.ai.data.local.TaskRecoveryMigration13To14
 import com.aura.ai.data.local.entity.MemoryEntity
 import com.aura.ai.data.local.entity.ResearchGoalEntity
 import com.aura.ai.data.local.entity.ResearchReportEntity
@@ -386,7 +387,8 @@ class DatabaseMigrationSequenceTest {
         val MIGRATIONS: Array<Migration> =
             UP_TO_EIGHT + WorkflowDispatchClaimMigration8To9() +
                 SelfDevelopmentRunMigration9To10() + ObjectiveGapDerivedMigration10To11() +
-                SelfDevelopmentRunMigration11To12() + MemoryProvenanceMigration12To13()
+                SelfDevelopmentRunMigration11To12() + MemoryProvenanceMigration12To13() +
+                TaskRecoveryMigration13To14()
 
 
         const val V6_COLUMNS =

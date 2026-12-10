@@ -5,6 +5,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.aura.ai.data.local.MemoryProvenanceMigration12To13
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
+import com.aura.ai.data.local.TaskRecoveryMigration13To14
 import com.aura.ai.data.local.SelfDevelopmentRunMigration9To10
 import com.aura.ai.data.local.T1000_SCHEMA_VERSION
 import com.aura.ai.data.local.WorkflowDispatchClaimMigration8To9
@@ -242,10 +243,34 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    fun migration13To14AddsTaskRecoveryColumnsWithoutRewritingHistory() {
+        val database = mock<SupportSQLiteDatabase>()
+
+        TaskRecoveryMigration13To14().migrate(database)
+
+        val statements = argumentCaptor<String>()
+        verify(database, times(6)).execSQL(statements.capture())
+        assertEquals(
+            "ALTER TABLE task_history ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'",
+            statements.allValues[1],
+        )
+        assertEquals(
+            "ALTER TABLE task_history ADD COLUMN completedStepsJson TEXT NOT NULL DEFAULT '[]'",
+            statements.allValues[3],
+        )
+        // Old rows were written after a run ended, so they are not offered for resume,
+        // and nothing is rewritten or deleted by the upgrade. "updatedAt" is a column name, so
+        // the check looks for a real UPDATE statement, not for the letters.
+        assertTrue(statements.allValues.none { it.contains("UPDATE ", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("DELETE", ignoreCase = true) })
+        assertTrue(statements.allValues.none { it.contains("DROP", ignoreCase = true) })
+    }
+
+    @Test
     fun theMigrationChainIsRegisteredInOrderFromVersionOneToTheCurrentVersion() {
         val migrations = DatabaseModule.T1000_MIGRATIONS
 
-        assertEquals(12, migrations.size)
+        assertEquals(13, migrations.size)
         migrations.forEachIndexed { index, migration ->
             assertEquals("step ${index + 1}", index + 1, migration.startVersion)
             assertEquals("step ${index + 1}", index + 2, migration.endVersion)

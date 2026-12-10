@@ -3,6 +3,7 @@ package com.aura.ai.di
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.aura.ai.data.local.MemoryProvenanceMigration12To13
+import com.aura.ai.data.local.TaskRecoveryMigration13To14
 import com.aura.ai.data.local.ObjectiveGapDerivedMigration10To11
 import com.aura.ai.data.local.ObjectiveTableV10
 import com.aura.ai.data.local.SelfDevelopmentRunMigration11To12
@@ -104,6 +105,7 @@ class SelfDevelopmentRunMigrationTest {
                 ObjectiveGapDerivedMigration10To11(),
                 SelfDevelopmentRunMigration11To12(),
                 MemoryProvenanceMigration12To13(),
+                TaskRecoveryMigration13To14(),
             )
             .build()
         val dao = upgraded.autonomousWorkDao()

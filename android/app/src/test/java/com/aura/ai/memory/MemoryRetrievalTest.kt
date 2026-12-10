@@ -90,7 +90,7 @@ class MemoryRetrievalTest {
 
     @Test
     fun moreRequestedMemoriesThanSavedOnesIsNotAnError() {
-        val only = memory(1, "Owner prefers concise replies")
+        val only = memory(1, "Owner prefers a short reply")
 
         val ranked = MemoryRetrieval.rank(listOf(only), "how should you reply", limit = 8, now = now)
 

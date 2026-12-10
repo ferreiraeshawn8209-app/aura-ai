@@ -1,3 +1,23 @@
+**Where this build stands — 2026-12-10 (device validation of the recovery build).**
+
+- **Installed:** `app-debug.apk`, 106,050,921 bytes, 2026-12-10 04:34:37, SHA-256
+  `9f882069ea69c9dc4774a97225ce1929dba46b586bcf89b0f363c5e64181c049`. `adb install -r` succeeded
+  and kept the app data (`firstInstallTime` unchanged). App data was backed up first to
+  `/tmp/aura-backup-20261210/`.
+- **Unit tested:** the three recovery suites passed again — 3 + 6 + 6 = 15 tests, 0 failures. The
+  full module run of the same day: 239 suites / 1256 tests / 0 failures / 2 skipped.
+- **Device PASS:** schema 13 → 14 migrated on the phone (`user_version` 13 before, 14 after; the
+  six new columns exist; the 5 old rows read `COMPLETED` and are not offered for resume).
+  `STOP KULTURE AURA` latched, refused a later "hello" after a force-stop and relaunch, and was
+  cleared in Settings.
+- **Device BLOCKED:** the resume card, Resume and Discard were not tested. Two planner requests
+  stayed in UNDERSTAND/PLAN for more than 9 minutes and created no `task_history` row, so no
+  interrupted task existed to resume. The planner prompt does not return with the current provider
+  (Groq, `qwen/qwen3.8-27b`); short replies still answer.
+- **D2:** the quiet line "The selected voice could not speak, so the phone's voice read the reply."
+  appeared on the phone. No one heard the audio, so audible speech is still unproven.
+
+
 **Where this build stands — 2026-12-09.**
 
 - **Implemented:** the memory store now records provenance, confidence and lifecycle; recall is relevance-ranked and marks used memories; explicit corrections replace the old memory as `SUPERSEDED`; duplicates and expiry are consolidated; prompts label inferred, uncertain and outdated memories. The unreachable second execution path was removed, so `AgentOrchestrator` is the only boundary.
@@ -5,6 +25,30 @@
 - **Built:** `app-debug.apk`, 106,411,576 bytes, SHA-256 `241ce5ee36f26a9f960ace5abb7f2f6bcf1235c2f4e6d1a2a9b57d7281733886`, 2026-12-09 02:53.
 - **Installed:** yes. `241ce5ee…` was installed on the Honor CRT-NX1 on 2026-12-09 with `adb install -r`; the signer matched, so the app updated in place and kept its data. Schema 12 → 13 migrated on the device.
 - **Hardware verified (2026-12-09):** test A (a saved fact survives a full app close) PASS, test B (a correction retires the old memory and the next answer uses the new one) PASS, test E (`STOP KULTURE AURA` latches, halts listening, survives a restart) PASS, test C (unrelated memories are not injected) FAIL — every active memory is marked used, test D (wake word → orchestrator → voice) PARTIAL — the phrase woke Aura and produced a text reply, but speech output failed on a rejected text-to-speech key. Details in `HANDOVER.md` section 5a.
+
+
+## 2026-12-10 — restart recovery for interrupted chat tasks
+
+The plan, completed step indexes, observations and conversation context of a multi-step chat task
+are saved in `task_history` while it runs (schema 14, `TaskRecoveryMigration13To14`). One row is
+one task, `saveStepProgress` writes a step and its observation atomically, and only a `RUNNING` row
+is offered. After the app reopens, the chat screen shows an interrupted-task card with Resume and
+Discard; resume runs only the steps still owed and builds the answer from the saved observations.
+Old history rows default to `COMPLETED` and are never offered; `STOP KULTURE AURA` still wins.
+Focused tests passed (3 + 6 + 6, 0 failures). **Not device-tested: no phone was connected.**
+
+
+## 2026-12-10 — D2: phone-voice fallback and speech errors out of the transcript
+
+Hands-free replies no longer go silent when the selected ElevenLabs voice fails. `Speaker` tries
+the selected voice first, then reads the same reply with Android's installed text-to-speech
+engine, and `usedPhoneVoiceFallback()` reports the switch. Speech problems are a quiet
+`ChatUiState.speechNote` line in chat, not a banner or bubble, and the provider's error text stays
+in Aura Settings and the "Test key" check. Focused unit tests passed (4 + 24, 0 failures).
+`./gradlew :app:assembleDebug` passed: `app-debug.apk` 106,315,802 bytes, 2026-12-10 03:51,
+SHA-256 `cef9c73881c7831435f20c3cbd33faed5049a8d908a215be83fea0836ca08125`; it is not installed.
+**Not device-tested; no phone was connected, and the stored ElevenLabs key is still rejected
+(401), so ElevenLabs speech itself remains unproven until the owner supplies a valid key.**
 
 
 ## 2026-12-09 — device validation of the memory build on the Honor CRT-NX1

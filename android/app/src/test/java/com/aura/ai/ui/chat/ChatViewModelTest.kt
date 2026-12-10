@@ -2,6 +2,13 @@ package com.aura.ai.ui.chat
 
 import android.content.Context
 import androidx.lifecycle.ViewModelStore
+import com.aura.ai.agent.Observation
+import com.aura.ai.agent.Plan
+import com.aura.ai.agent.task.TaskCheckpoint
+import com.aura.ai.agent.task.TaskCheckpointStore
+import com.aura.ai.agent.task.TaskContextTurn
+import com.aura.ai.data.local.entity.TaskOutcome
+import com.aura.ai.data.local.entity.TaskRunStatus
 import com.aura.ai.agent.AgentEvent
 import com.aura.ai.agent.AgentPhase
 import com.aura.ai.agent.AgentScreen
@@ -16,6 +23,7 @@ import com.aura.ai.data.remote.ollama.OllamaModel
 import com.aura.ai.data.remote.ollama.OllamaRepository
 import com.aura.ai.data.remote.ollama.OllamaResult
 import com.aura.ai.data.settings.AiProvider
+import com.aura.ai.data.settings.PreferredLocalModel
 import com.aura.ai.data.settings.SettingsRepository
 import com.aura.ai.data.settings.T1000Settings
 import com.aura.ai.voice.Speaker
@@ -72,6 +80,7 @@ class ChatViewModelTest {
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
 
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = mock(),
@@ -119,6 +128,7 @@ class ChatViewModelTest {
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             whenever(speaker.speakAndWait("The joke is ready.", 60_000, true)).thenReturn(true)
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = orchestrator,
                 settings = settings,
                 ollama = mock(),
@@ -156,6 +166,7 @@ class ChatViewModelTest {
             val speaker = mock<Speaker>()
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = mock(),
@@ -173,6 +184,47 @@ class ChatViewModelTest {
                 "I didn't catch any words. Try again, and check Aura's microphone or speech-language settings if it keeps happening.",
                 viewModel.state.value.banner,
             )
+            assertFalse(viewModel.state.value.listening)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun speechRecognitionErrorKeepsLastPartialTranscriptVisible() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            val settings = mock<SettingsRepository>()
+            whenever(settings.settings).thenReturn(flowOf(T1000Settings(wakeWordEnabled = false)))
+            val speech = mock<SpeechToText>()
+            whenever(speech.isAvailable()).thenReturn(true)
+            whenever(speech.listen()).thenReturn(
+                flowOf(
+                    SpeechEvent.Partial("what is five"),
+                    SpeechEvent.Error("Speech recognition service disconnected."),
+                ),
+            )
+            val messages = mock<MessageDao>()
+            whenever(messages.observeAll()).thenReturn(flowOf(emptyList()))
+            val speaker = mock<Speaker>()
+            whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
+            val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
+                orchestrator = mock(),
+                settings = settings,
+                ollama = mock(),
+                messages = messages,
+                speech = speech,
+                speaker = speaker,
+                context = mock<Context>(),
+            )
+            advanceUntilIdle()
+
+            viewModel.toggleListening()
+            advanceUntilIdle()
+
+            assertEquals("what is five", viewModel.state.value.partialSpeech)
+            assertEquals("Speech recognition service disconnected.", viewModel.state.value.banner)
             assertFalse(viewModel.state.value.listening)
         } finally {
             Dispatchers.resetMain()
@@ -200,6 +252,7 @@ class ChatViewModelTest {
             val speaker = mock<Speaker>()
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = orchestrator,
                 settings = settings,
                 ollama = mock(),
@@ -346,6 +399,7 @@ class ChatViewModelTest {
                 OllamaResult.Success(listOf(OllamaModel("qwen3:1.7b"))),
             )
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = ollama,
@@ -365,7 +419,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun autoSelectsAnInstalledLocalModelWhenTheSavedChoiceIsMissing() = runTest {
+    fun reportsAMissingModelInsteadOfSubstitutingAnInstalledOne() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {
             val baseUrl = "http://192.168.8.16:11435"
@@ -375,7 +429,7 @@ class ChatViewModelTest {
                     T1000Settings(
                         aiProvider = AiProvider.OLLAMA,
                         ollamaBaseUrl = baseUrl,
-                        selectedModel = "old-model",
+                        selectedModel = PreferredLocalModel.TAG,
                     ),
                 ),
             )
@@ -389,6 +443,7 @@ class ChatViewModelTest {
             )
 
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = ollama,
@@ -399,10 +454,13 @@ class ChatViewModelTest {
             )
             advanceUntilIdle()
 
-            verify(settings).setModel("qwen3:1.7b")
-            assertEquals("PC model · qwen3:1.7b", viewModel.state.value.modelName)
-            assertEquals(LocalOllamaConnectionStatus.CONNECTED, viewModel.state.value.localOllamaConnectionStatus)
-            assertTrue(viewModel.state.value.banner.orEmpty().contains("switched to the installed qwen3:1.7b model"))
+            // WizardLM is missing on the PC; Aura must not save or answer with Qwen instead.
+            verify(settings, never()).setModel(any())
+            assertEquals(LocalOllamaConnectionStatus.MODEL_MISSING, viewModel.state.value.localOllamaConnectionStatus)
+            val message = viewModel.state.value.providerSetupMessage.orEmpty()
+            assertTrue(message.contains("did not list the saved model ${PreferredLocalModel.TAG}"))
+            assertTrue(message.contains("The PC lists: qwen3:4b-q4_K_M, qwen3:1.7b."))
+            assertTrue(message.contains("did not switch models on its own"))
         } finally {
             Dispatchers.resetMain()
         }
@@ -433,6 +491,7 @@ class ChatViewModelTest {
             )
 
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = ollama,
@@ -475,6 +534,7 @@ class ChatViewModelTest {
             )
 
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = ollama,
@@ -519,6 +579,7 @@ class ChatViewModelTest {
                 OllamaResult.Success(listOf(OllamaModel("qwen3:1.7b"))),
             )
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = ollama,
@@ -562,6 +623,7 @@ class ChatViewModelTest {
             val speaker = mock<Speaker>()
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = mock(),
@@ -618,6 +680,7 @@ class ChatViewModelTest {
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val voiceState = VoiceStateManager()
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = mock(),
                 settings = settings,
                 ollama = mock(),
@@ -705,6 +768,7 @@ class ChatViewModelTest {
             val speaker = mock<Speaker>()
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = orchestrator,
                 settings = settings,
                 ollama = mock(),
@@ -749,6 +813,7 @@ class ChatViewModelTest {
             val speaker = mock<Speaker>()
             whenever(speaker.isSpeaking).thenReturn(MutableStateFlow(false))
             val viewModel = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
                 orchestrator = orchestrator,
                 settings = settings,
                 ollama = mock(),
@@ -796,7 +861,8 @@ class ChatViewModelTest {
             viewModel.activateFromWakePhrase("Say hello")
             advanceUntilIdle()
 
-            assertTrue(viewModel.state.value.banner.orEmpty().contains("couldn't speak it"))
+            assertTrue(viewModel.state.value.speechNote.orEmpty().contains("couldn't speak this reply"))
+            assertTrue(viewModel.state.value.banner == null)
             assertEquals("Hello there.", messages.saved.last { it.role == MessageRole.ASSISTANT }.content)
             verify(speaker).stop()
         } finally {
@@ -975,6 +1041,7 @@ class ChatViewModelTest {
         speaker: Speaker,
         ollama: OllamaRepository = mock(),
     ) = ChatViewModel(
+                checkpoints = noOpCheckpoints(),
         orchestrator = orchestrator,
         settings = settings,
         ollama = ollama,
@@ -1006,4 +1073,41 @@ class ChatViewModelTest {
             records.value = emptyList()
         }
     }
+}
+
+
+/**
+ * No unfinished task in these tests. It is a real object rather than a mock because a mocked
+ * suspend function returns null, which the coroutine machinery cannot accept.
+ */
+private fun noOpCheckpoints(): TaskCheckpointStore = object : TaskCheckpointStore {
+    override suspend fun start(
+        request: String,
+        objective: String,
+        successCriteria: List<String>,
+        plan: Plan,
+        context: List<TaskContextTurn>,
+        startedAt: Long,
+        now: Long,
+    ): Long = 0L
+
+    override suspend fun replacePlan(taskId: Long, plan: Plan, now: Long) = Unit
+
+    override suspend fun recordStep(taskId: Long, stepIndex: Int, observation: Observation, now: Long) = Unit
+
+    override suspend fun finish(
+        taskId: Long,
+        status: TaskRunStatus,
+        outcome: TaskOutcome,
+        transcript: String,
+        observations: List<Observation>,
+        completedStepIndexes: List<Int>,
+        now: Long,
+    ) = Unit
+
+    override suspend fun cancel(taskId: Long, now: Long) = Unit
+
+    override suspend fun discard(taskId: Long, now: Long) = Unit
+
+    override suspend fun findInterrupted(): TaskCheckpoint? = null
 }

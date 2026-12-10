@@ -3,6 +3,7 @@ package com.aura.ai.agent
 import com.aura.ai.data.local.entity.SkillEntity
 import com.aura.ai.data.local.entity.TaskHistoryEntity
 import com.aura.ai.data.local.entity.TaskOutcome
+import com.aura.ai.data.local.entity.TaskRunStatus
 import com.aura.ai.data.repository.SkillRepository
 import com.aura.ai.data.local.dao.TaskHistoryDao
 import kotlinx.serialization.json.Json
@@ -32,9 +33,13 @@ class LearningEngine @Inject constructor(
         outcome: TaskOutcome,
         startedAt: Long,
         skillId: Long?,
+        taskId: Long? = null,
     ) {
         val finishedAt = System.currentTimeMillis()
         taskHistory.deleteFinishedBefore(finishedAt - TASK_HISTORY_RETENTION_MILLIS)
+        // A checkpointed plan run already wrote its row when it started, and finished it with the
+        // same transcript. Inserting again would list one run twice in history.
+        if (taskId != null) return
         taskHistory.insert(
             TaskHistoryEntity(
                 request = request,
@@ -44,6 +49,10 @@ class LearningEngine @Inject constructor(
                 skillId = skillId,
                 startedAt = startedAt,
                 finishedAt = finishedAt,
+                // A row written here describes a run that already ended, so it is never offered
+                // for resume.
+                status = TaskRunStatus.COMPLETED.name,
+                updatedAt = finishedAt,
             ),
         )
     }
